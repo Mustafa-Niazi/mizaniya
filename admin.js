@@ -54,27 +54,74 @@ function setUploadStatus(formEl, kind, text, state) {
   el.className = `up-status text-xs mt-1 block ${state === 'ok' ? 'text-success font-semibold' : state === 'err' ? 'text-error font-semibold' : 'text-secondary'}`;
 }
 
-async function mergeFilesIfPdf(files, label) {
-  const list = [...files].filter(f => f && f.size);
-  if (list.length <= 1) return list[0] || null;
+function getDriveFileId(att) {
+  const raw = att?.id || att?.fileId || att?.url || '';
+  const m = String(raw).match(/[-\w]{25,}/);
+  return m ? m[0] : '';
+}
 
-  const allPdf = list.every(f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name));
-  if (!allPdf || !window.PDFLib?.PDFDocument) return list[0];
+async function fetchExistingPdfBytes(att) {
+  const fileId = getDriveFileId(att);
+  const apiUrl = window.API_URL || window.MIZANIYA_API_URL || '';
+  if (!fileId || !apiUrl) return null;
+  const res = await fetch(`${apiUrl}?action=fileBase64&id=${encodeURIComponent(fileId)}`);
+  if (!res.ok) return null;
+  const data = await res.json();
+  if (!data?.ok || !data.base64) return null;
+  const bin = atob(data.base64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function mergePdfWithExisting(existingList, newFiles, kindLabel) {
+  const incoming = [...newFiles].filter(f => f && f.size);
+  if (!incoming.length) return { file: null, replacedIds: [] };
+  if (!window.PDFLib?.PDFDocument) {
+    return { file: incoming[0], replacedIds: [] };
+  }
+
+  const allPdf = incoming.every(f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name));
+  if (!allPdf) {
+    return { file: incoming[0], replacedIds: [] };
+  }
 
   const merged = await window.PDFLib.PDFDocument.create();
-  for (const file of list) {
-    const bytes = new Uint8Array(await file.arrayBuffer());
+  const replacedIds = [];
+
+  for (const oldAtt of existingList) {
+    const isOldPdf = /pdf/i.test(oldAtt.name || '') || /pdf/i.test(oldAtt.mime || '');
+    if (!isOldPdf) continue;
+    try {
+      const oldBytes = await fetchExistingPdfBytes(oldAtt);
+      if (!oldBytes) continue;
+      const oldDoc = await window.PDFLib.PDFDocument.load(oldBytes);
+      const pages = await merged.copyPages(oldDoc, oldDoc.getPageIndices());
+      pages.forEach(p => merged.addPage(p));
+      replacedIds.push(oldAtt.url || oldAtt.name);
+    } catch {
+      // لو تعذر سحب القديم نكمل بدمج الملفات الجديدة
+    }
+  }
+
+  for (const f of incoming) {
+    const bytes = new Uint8Array(await f.arrayBuffer());
     const doc = await window.PDFLib.PDFDocument.load(bytes);
     const pages = await merged.copyPages(doc, doc.getPageIndices());
     pages.forEach(p => merged.addPage(p));
   }
+
   const outBytes = await merged.save();
-  const safeName = `${label || 'merged'}-${list.length}-files.pdf`;
-  return new File([outBytes], safeName, { type: 'application/pdf' });
+  const safeName = `${kindLabel || 'merged'}.pdf`;
+  return {
+    file: new File([outBytes], safeName, { type: 'application/pdf' }),
+    replacedIds
+  };
 }
 
-function bindInstantUploads(formEl) {
+function bindInstantUploads(formEl, existingAttachments = []) {
   const staged = [];
+  const replacedIds = new Set();
   let uploading = 0;
   const saveBtn = $('button.btn:not(.btn-o)', formEl);
   const sync = () => {
@@ -95,21 +142,40 @@ function bindInstantUploads(formEl) {
       kind,
       rawFiles.length > 1
         ? `⏳ جاري دمج ورفع ${rawFiles.length} ملفات...`
-        : `⏳ جاري رفع: ${rawFiles[0].name}...`,
+        : `⏳ جاري دمج/رفع: ${rawFiles[0].name}...`,
       'loading'
     );
     try {
-      const file = await mergeFilesIfPdf(rawFiles, kindLabel);
+      const sameKindOld = existingAttachments.filter(a => a.kind === kind);
+      const { file, replacedIds: rep } = await mergePdfWithExisting(sameKindOld, rawFiles, kindLabel);
       const url = await upload(file);
+
+      // استبدال أي مسودة سابقة لنفس النوع داخل نفس الجلسة
+      for (let i = staged.length - 1; i >= 0; i--) {
+        if (staged[i].kind === kind) staged.splice(i, 1);
+      }
+      rep.forEach(id => replacedIds.add(id));
       staged.push({ kind, name: file.name, url, by: me.name });
-      setUploadStatus(formEl, kind, `✅ تم تحميل: ${file.name} (جاهز للحفظ)`, 'ok');
+
+      setUploadStatus(
+        formEl,
+        kind,
+        rep.length
+          ? `✅ تم دمج القديم والجديد ورفع: ${file.name} (جاهز للحفظ)`
+          : `✅ تم تحميل: ${file.name} (جاهز للحفظ)`,
+        'ok'
+      );
     } catch (e) {
       setUploadStatus(formEl, kind, `❌ فشل الرفع: ${e?.message || 'حصل خطأ'}`, 'err');
     } finally {
       uploading = Math.max(0, uploading - 1); sync();
     }
   });
-  return { getStaged: () => staged, isUploading: () => uploading > 0 };
+  return {
+    getStaged: () => staged,
+    getReplacedIds: () => replacedIds,
+    isUploading: () => uploading > 0
+  };
 }
 
 function addExtractForm(op) {
@@ -131,7 +197,7 @@ function addExtractForm(op) {
       startDate: d.get('startDate'), endDate: d.get('endDate'), knownDate: d.get('knownDate'), notes: d.get('notes'), rates: db.rates, attachments: uploader?.getStaged() || [], createdBy: me.uid, createdByName: me.name, createdAt: new Date().toISOString() };
     if (me.owner) rec.noFee = d.has('noFee');
     await save('extracts', rec); await addLog('إضافة مستخلص', `${op.name} — ${extLabel(rec)} — ${money(rec.valueExclVat)}`);
-  }, f => { uploader = bindInstantUploads(f); });
+  }, f => { uploader = bindInstantUploads(f, []); });
 }
 
 function editExtractForm(e) {
@@ -158,11 +224,13 @@ function editExtractForm(e) {
     const rawVal = num(d.get('value'));
     const mode = d.get('mode') === 'incl' ? 'incl' : 'excl';
     const valueExclVat = mode === 'incl' ? r2(rawVal / (1 + vatRate / 100)) : r2(rawVal);
+    const replaced = uploader?.getReplacedIds?.() || new Set();
+    const keptOld = (e.attachments || []).filter((a, i) => !d.has('del_' + i) && !replaced.has(a.url || a.name));
     const rec = { ...e, valueMode: mode, valueExclVat, ...(me.owner ? { noFee: d.has('noFee') } : {}), insSteps, laborSteps, cert: readStep(d, 'cert'),
-      attachments: [...(e.attachments || []).filter((_, i) => !d.has('del_' + i)), ...(uploader?.getStaged() || [])] };
+      attachments: [...keptOld, ...(uploader?.getStaged() || [])] };
     for (const k of ['knownDate', 'startDate', 'endDate', 'notes', 'insCode', 'insRequired', 'insPaid', 'insExtra', 'insTarget', 'laborCode', 'laborRequired', 'laborPaid', 'laborExtra', 'laborTarget']) rec[k] = d.get(k) || '';
     await save('extracts', rec); await addLog('تحديث مستخلص', `${op.name} — ${extLabel(rec)} — ${extractStatus(rec).text}`);
-  }, f => { uploader = bindInstantUploads(f); });
+  }, f => { uploader = bindInstantUploads(f, e.attachments || []); });
 }
 
 function paymentForm() {
