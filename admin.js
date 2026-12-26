@@ -225,7 +225,6 @@ function bindInstantUploads(formEl, existingAttachments = []) {
       const { file, replacedIds: rep } = await mergePdfWithExisting(sameKindOld, rawFiles, kindLabel);
       const url = await upload(file);
 
-      // استبدال أي مسودة سابقة لنفس النوع داخل نفس الجلسة
       for (let i = staged.length - 1; i >= 0; i--) {
         if (staged[i].kind === kind) staged.splice(i, 1);
       }
@@ -320,6 +319,7 @@ function paymentForm() {
       F('note', 'طريقة الدفع / ملاحظة')
     ) +
     `<div id="pay-items-box" class="flex flex-col gap-2"></div>` +
+    `<div id="pay-diff-box" class="flex flex-col gap-1 bg-low rounded p-2" hidden></div>` +
     `<div id="pay-summary" class="text-xs bg-low rounded p-2 flex flex-wrap gap-3"></div>`,
     async d => {
       const amount = r2(num(d.get('amount')));
@@ -333,14 +333,25 @@ function paymentForm() {
       }
 
       const pool = chosen.length ? chosen : eligible;
-      let left = amount;
+      const selectedTotal = r2(pool.reduce((s, i) => s + i.remaining, 0));
       const allocations = [];
-      for (const i of pool) {
-        if (left <= 0.009) break;
-        const take = r2(Math.min(left, i.remaining));
-        if (take > 0) {
-          allocations.push({ itemId: i.id, amount: take });
-          left = r2(left - take);
+
+      if (amount >= selectedTotal) {
+        for (const i of pool) {
+          if (i.remaining > 0.009) allocations.push({ itemId: i.id, amount: r2(i.remaining) });
+        }
+      } else {
+        const diffOpId = d.get('diff_op') || pool[pool.length - 1]?.opId;
+        const diffItem = pool.find(i => i.opId === diffOpId) || pool[pool.length - 1];
+        const othersSum = r2(pool.reduce((s, i) => (i.id === diffItem.id ? s : s + i.remaining), 0));
+        const forDiff = r2(Math.max(0, amount - othersSum));
+
+        for (const i of pool) {
+          if (i.id === diffItem.id) {
+            if (forDiff > 0.009) allocations.push({ itemId: i.id, amount: forDiff });
+          } else if (i.remaining > 0.009) {
+            allocations.push({ itemId: i.id, amount: r2(i.remaining) });
+          }
         }
       }
 
@@ -356,6 +367,7 @@ function paymentForm() {
     },
     f => {
       const box = $('#pay-items-box', f);
+      const diffBox = $('#pay-diff-box', f);
       const summary = $('#pay-summary', f);
       const opSel = f.elements.op;
       const amtInput = f.elements.amount;
@@ -364,33 +376,64 @@ function paymentForm() {
         const target = opSel.value;
         const eligible = allOpen.filter(i => target === 'bulk' || i.opId === target);
         if (!eligible.length) {
-          box.innerHTML = '<div class="text-muted text-sm">مفيش شغل مفتوح (لم يُصفَّ) للعملية دي.</div>';
-          updateSummary();
+          box.innerHTML = '<div class="text-muted text-sm">مفيش شغل مفتوح (لم يُصفَّ) للعملية دي.</div>';
+          syncDiffAndSummary();
           return;
         }
         box.innerHTML =
-          `<div class="flex items-center justify-between gap-2"><b>الشغل اللي لسه متحاسبش عليه (اختار اللي اتحاسب عليه)</b><button type="button" class="btn btn-o !py-1 !px-2 text-xs" data-pick-all>تحديد الكل</button></div>` +
+          `<div class="flex items-center justify-between gap-2"><b>الشغل اللي لسه متحاسبش عليه</b><button type="button" class="btn btn-o !py-1 !px-2 text-xs" data-pick-all>تحديد الكل</button></div>` +
           eligible.map(i => `
             <label class="flex items-center justify-between gap-2 bg-low rounded p-2 cursor-pointer">
               <span class="flex items-center gap-2">
-                <input type="checkbox" name="pick_item" value="${esc(i.id)}" data-rem="${i.remaining}" ${target !== 'bulk' ? 'checked' : ''}>
+                <input type="checkbox" name="pick_item" value="${esc(i.id)}" data-rem="${i.remaining}" data-op="${esc(i.opId)}" data-opname="${esc(i.opName)}" ${target !== 'bulk' ? 'checked' : ''}>
                 <span><b>${esc(i.opName)}</b> — ${esc(i.label)}</span>
               </span>
               <span class="num text-secondary">باقي ${money(i.remaining)}</span>
             </label>
           `).join('');
-        updateSummary();
+        syncDiffAndSummary();
       };
 
-      const updateSummary = () => {
+      const syncDiffAndSummary = () => {
         const amt = r2(num(amtInput.value));
         const checks = [...box.querySelectorAll('input[name="pick_item"]:checked')];
         const selectedTotal = r2(checks.reduce((s, el) => s + num(el.dataset.rem), 0));
-        const diff = r2(selectedTotal - amt);
-        summary.innerHTML =
-          `<span>المحصّل: <b>${money(amt)}</b></span>` +
-          `<span>إجمالي المحدد: <b>${money(selectedTotal)}</b></span>` +
-          `<span>${diff >= 0 ? `الفرق المتبقي على المحدد: <b>${money(diff)}</b>` : `زيادة عن المحدد: <b>${money(Math.abs(diff))}</b>`}</span>`;
+
+        const opsMap = new Map();
+        checks.forEach(el => opsMap.set(el.dataset.op, el.dataset.opname));
+        const pickedOps = [...opsMap.entries()];
+
+        if (amt > 0 && checks.length && amt < selectedTotal) {
+          const diff = r2(selectedTotal - amt);
+          const prevRadio = diffBox.querySelector('input[name="diff_op"]:checked')?.value;
+          const chosenRadio = opsMap.has(prevRadio) ? prevRadio : (pickedOps[pickedOps.length - 1]?.[0] || '');
+          diffBox.hidden = false;
+          diffBox.innerHTML =
+            `<b class="text-xs">في فرق ليك ${money(diff)} ج.م — هيكون في أنهي عملية؟</b>` +
+            pickedOps.map(([id, name]) => `
+              <label class="flex items-center gap-2 text-xs cursor-pointer">
+                <input type="radio" name="diff_op" value="${esc(id)}" ${id === chosenRadio ? 'checked' : ''}>
+                <span>${esc(name)}</span>
+              </label>
+            `).join('');
+        } else {
+          diffBox.hidden = true;
+          diffBox.innerHTML = '';
+        }
+
+        if (amt > 0 && checks.length && amt > selectedTotal) {
+          const extra = r2(amt - selectedTotal);
+          summary.innerHTML =
+            `<span>المحصّل: <b>${money(amt)}</b></span>` +
+            `<span>إجمالي المحدد: <b>${money(selectedTotal)}</b></span>` +
+            `<span class="text-primary">رصيد زيادة محفوظ للتصفية: <b>${money(extra)}</b></span>`;
+        } else {
+          const diff = r2(selectedTotal - amt);
+          summary.innerHTML =
+            `<span>المحصّل: <b>${money(amt)}</b></span>` +
+            `<span>إجمالي المحدد: <b>${money(selectedTotal)}</b></span>` +
+            `<span>الفرق المتبقي: <b>${money(Math.max(0, diff))}</b></span>`;
+        }
       };
 
       box.addEventListener('click', ev => {
@@ -398,10 +441,11 @@ function paymentForm() {
         const all = [...box.querySelectorAll('input[name="pick_item"]')];
         const allChecked = all.length && all.every(c => c.checked);
         all.forEach(c => { c.checked = !allChecked; });
-        updateSummary();
+        syncDiffAndSummary();
       });
-      box.addEventListener('change', updateSummary);
-      amtInput.addEventListener('input', updateSummary);
+      box.addEventListener('change', syncDiffAndSummary);
+      diffBox.addEventListener('change', syncDiffAndSummary);
+      amtInput.addEventListener('input', syncDiffAndSummary);
       opSel.addEventListener('change', renderItems);
       renderItems();
     }
@@ -474,12 +518,15 @@ function opsView() {
 function accView() {
   const s = statement(db, scope);
   const bulkNote = scope !== 'all' && s.bulkAllocated > 0
-    ? `<div class="text-xs text-secondary mb-3">ملاحظة: تم خصم <b>${money(s.bulkAllocated)}</b> ج.م على بنود هذه العملية من دفعات مجمعة.</div>`
+    ? `<div class="text-xs text-secondary mb-2">ملاحظة: تم خصم <b>${money(s.bulkAllocated)}</b> ج.م على بنود هذه العملية من دفعات مجمعة.</div>`
+    : '';
+  const extraNote = s.unallocated > 0.009
+    ? `<div class="text-xs text-primary mb-3">يوجد رصيد زيادة <b>${money(s.unallocated)}</b> ج.م جاهز للتصفية من زرار «تصفية من الرصيد».</div>`
     : '';
   return head('كشف الحساب والفواتير') + `<div class="flex gap-2 flex-wrap mb-3"><select id="scope" class="ctl !pl-8"><option value="all">حساب مجمع للكل</option>${db.ops.map(o => `<option value="${esc(o.id)}" ${o.id === scope ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select>
     ${can('manage') ? btn('pay', 'تسجيل دفعة', '', 'btn-t') + btn('settle', 'تصفية من الرصيد') + btn('invoice', 'إصدار فاتورة', '', '') : ''}${btn('print-st', '🖨 طباعة الكشف')}</div>
   <div class="grid md:grid-cols-3 gap-3 mb-3">${stat('المستحق من اللي خلص', s.due)}${stat('اللي أخدته', s.paid, 'text-secondary')}${stat(s.balance >= 0 ? 'الباقي ليك' : 'مدفوع بالزيادة', Math.abs(s.balance), 'text-primary')}</div>
-  ${bulkNote}
+  ${bulkNote}${extraNote}
   <div class="card !p-0 mb-3">${table(['العملية', 'البند', 'المستحق', 'اتدفع', 'الباقي'], s.items.map(i => {
     const split = (i.directPaid || i.bulkPaid)
       ? `<div class="text-xs text-muted">مباشر: ${money(i.directPaid || 0)} / مجمّع: ${money(i.bulkPaid || 0)}</div>`
