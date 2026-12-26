@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="style.css">
 <script src="config.js"></script>
 <script src="calc.js"></script>
+<script src="https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
 </head>
 <body class="bg-bg text-ink font-body">
 <div id="demo" class="bg-warning text-on-warning text-center p-2" hidden>وضع تجربة: ادخل باسم owner بأي كلمة سر. البيانات على الجهاز ده بس.</div>
@@ -32,6 +33,10 @@
   <main id="view" class="flex-1 min-w-0 p-4"></main>
 </div>
 <dialog id="dlg"></dialog>
+<script type="module">
+  import { API_URL } from './core.js';
+  if (API_URL && !window.API_URL) window.API_URL = API_URL;
+</script>
 <script type="module" src="admin.js"></script>
 </body>
 </html>
