@@ -5,6 +5,7 @@ let tab = 'ops', opId = null, scope = 'all';
 const TABS = () => [['ops', 'العمليات والمستخلصات'], ['acc', 'كشف الحساب والفواتير'], ...(me.owner ? [['users', 'المستخدمين والصلاحيات']] : []), ['log', 'سجل النشاط']];
 const btn = (act, text, id = '', cls = 'btn-o') => `<button type="button" class="btn ${cls}" data-act="${act}" data-id="${esc(id)}">${text}</button>`;
 const opById = id => db.ops.find(o => o.id === id);
+const r2 = v => Math.round((num(v) + Number.EPSILON) * 100) / 100;
 
 /* ---------- نافذة الإدخال ---------- */
 const F = (name, label, value = '', type = 'text', extra = '') => `<label class="fld">${label}<input name="${name}" type="${type}" value="${esc(value)}" ${extra}></label>`;
@@ -93,7 +94,10 @@ function addExtractForm(op) {
     const n = String(d.get('num')).trim(), type = d.get('type');
     if (db.extracts.some(e => e.opId === op.id && e.type === type && String(e.num).trim() === n)) return 'المستخلص ده متسجل قبل كده بنفس النوع.';
     const value = num(d.get('value'));
-    const rec = { id: `${op.id}_${encodeURIComponent(type)}_${encodeURIComponent(n)}`, opId: op.id, num: n, type, valueExclVat: d.get('mode') === 'incl' ? value / (1 + num(db.rates.vat) / 100) : value,
+    const mode = d.get('mode') === 'incl' ? 'incl' : 'excl';
+    const vatRate = num(db.rates.vat);
+    const valueExclVat = mode === 'incl' ? r2(value / (1 + vatRate / 100)) : r2(value);
+    const rec = { id: `${op.id}_${encodeURIComponent(type)}_${encodeURIComponent(n)}`, opId: op.id, num: n, type, valueMode: mode, valueExclVat,
       startDate: d.get('startDate'), endDate: d.get('endDate'), knownDate: d.get('knownDate'), notes: d.get('notes'), rates: db.rates, attachments: uploader?.getStaged() || [], createdBy: me.uid, createdByName: me.name, createdAt: new Date().toISOString() };
     if (me.owner) rec.noFee = d.has('noFee');
     await save('extracts', rec); await addLog('إضافة مستخلص', `${op.name} — ${extLabel(rec)} — ${money(rec.valueExclVat)}`);
@@ -102,12 +106,15 @@ function addExtractForm(op) {
 
 function editExtractForm(e) {
   const op = opById(e.opId), x = estimates(e, op, db.rates);
+  const vatRate = num(e.rates?.vat ?? db.rates.vat);
+  const isIncl = e.valueMode === 'incl';
+  const shownValue = isIncl ? r2(num(e.valueExclVat) * (1 + vatRate / 100)) : r2(e.valueExclVat);
   const extra = [['ignore', 'تجاهل الزيادة'], ['next_extract', 'تسوية في أول مستخلص بعده'], ['specific_extract', 'تسوية في مستخلص معين'], ['extract', 'حساب المستخلص نفسه'], ['op_fee', 'خصم من أتعابي'], ['client_balance', 'خصم من دفعات / متبقي العملية']];
   const others = [['', '—'], ...db.extracts.filter(o => o.opId === e.opId && o.id !== e.id).map(o => [o.id, extLabel(o)])];
   const money_ = (k, label, est) => grid(F(k + 'Code', 'كود المستخلص', e[k + 'Code']) + F(k + 'Required', 'المبلغ المطلوب', e[k + 'Required'], 'number', 'step="0.01" min="0"') + F(k + 'Paid', `المدفوع (الحسبة ${money(est)})`, e[k + 'Paid'], 'number', 'step="0.01" min="0"') + S(k + 'Extra', 'لو المدفوع أكبر من الحسبة', extra, e[k + 'Extra'] || 'ignore') + S(k + 'Target', 'مستخلص التسوية', others, e[k + 'Target'] || '')).replace(/^/, `<b>${label}</b>`);
   let uploader;
   form('متابعة — ' + esc(extLabel(e)), grid(
-    F('value', 'القيمة بدون ضريبة', e.valueExclVat, 'number', 'step="0.01" min="0.01" required') + F('knownDate', 'تاريخ العلم', e.knownDate, 'date') + F('startDate', 'بداية الأعمال', e.startDate, 'date') + F('endDate', 'نهاية الأعمال', e.endDate, 'date')) + F('notes', 'ملاحظات', e.notes) + (me.owner ? K('noFee', 'بدون أتعاب', e.noFee) : '') +
+    F('value', 'القيمة', shownValue, 'number', 'step="0.01" min="0.01" required') + S('mode', 'نوع القيمة', [['incl', 'شاملة الضريبة'], ['excl', 'غير شاملة الضريبة']], isIncl ? 'incl' : 'excl') + F('knownDate', 'تاريخ العلم', e.knownDate, 'date') + F('startDate', 'بداية الأعمال', e.startDate, 'date') + F('endDate', 'نهاية الأعمال', e.endDate, 'date')) + F('notes', 'ملاحظات', e.notes) + (me.owner ? K('noFee', 'بدون أتعاب', e.noFee) : '') +
     '<b>مسار التأمينات</b>' + INS_STEPS.map((t, i) => stepRow('i' + i, `${i + 1}. ${t}`, e.insSteps?.[i])).join('') + money_('ins', 'حساب التأمينات', x.ins) +
     '<b>مسار العمالة (بعد "خلص ومع المهندسة")</b>' + LAB_STEPS.map((t, i) => stepRow('l' + i, `${i + 1}. ${t}`, e.laborSteps?.[i])).join('') + money_('labor', 'حساب العمالة', x.labor) +
     '<b>شهادات الجهاز</b>' + stepRow('cert', 'اتقدمت الشهادات في الجهاز', e.cert) + '<b>المرفقات</b>' +
@@ -118,7 +125,10 @@ function editExtractForm(e) {
     const skipped = a => a.some((s, i) => s.done && i && !a[i - 1].done);
     if (skipped(insSteps) || skipped(laborSteps)) return 'المراحل لازم تكون بالترتيب.';
     if (laborSteps[0].done && !insSteps[1].done) return 'العمالة ما تبدأش قبل "خلص ومع المهندسة".';
-    const rec = { ...e, valueExclVat: num(d.get('value')), ...(me.owner ? { noFee: d.has('noFee') } : {}), insSteps, laborSteps, cert: readStep(d, 'cert'),
+    const rawVal = num(d.get('value'));
+    const mode = d.get('mode') === 'incl' ? 'incl' : 'excl';
+    const valueExclVat = mode === 'incl' ? r2(rawVal / (1 + vatRate / 100)) : r2(rawVal);
+    const rec = { ...e, valueMode: mode, valueExclVat, ...(me.owner ? { noFee: d.has('noFee') } : {}), insSteps, laborSteps, cert: readStep(d, 'cert'),
       attachments: [...(e.attachments || []).filter((_, i) => !d.has('del_' + i)), ...(uploader?.getStaged() || [])] };
     for (const k of ['knownDate', 'startDate', 'endDate', 'notes', 'insCode', 'insRequired', 'insPaid', 'insExtra', 'insTarget', 'laborCode', 'laborRequired', 'laborPaid', 'laborExtra', 'laborTarget']) rec[k] = d.get(k) || '';
     await save('extracts', rec); await addLog('تحديث مستخلص', `${op.name} — ${extLabel(rec)} — ${extractStatus(rec).text}`);
