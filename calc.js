@@ -100,6 +100,19 @@ function statement(db, opId) {
     return ids.indexOf(p.opId) >= 0 || (opId === 'all' && p.opId === 'bulk');
   });
 
+  var knownIds = {};
+  db.ops.forEach(function (o) { knownIds['file:' + o.id] = true; });
+  db.extracts.forEach(function (e) { knownIds[e.id] = true; });
+
+  var unallocated = 0;
+  payments.forEach(function (p) {
+    var allocSum = (p.allocations || []).reduce(function (s, a) {
+      return knownIds[a.itemId] ? s + num(a.amount) : s;
+    }, 0);
+    var extra = r2Calc(num(p.amount) - allocSum);
+    if (extra > 0.009) unallocated = r2Calc(unallocated + extra);
+  });
+
   var due = r2Calc(items.reduce(function (s, i) { return s + i.amount; }, 0));
   var paid = r2Calc(payments.reduce(function (s, p) { return s + num(p.amount); }, 0));
   var remainingItems = r2Calc(items.reduce(function (s, i) { return s + i.remaining; }, 0));
@@ -112,6 +125,7 @@ function statement(db, opId) {
     paid: paid,
     allocated: allocated,
     bulkAllocated: bulkAllocated,
+    unallocated: unallocated,
     balance: balance
   };
 }
