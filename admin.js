@@ -146,7 +146,7 @@ function bindInstantUploads(formEl, existingAttachments = []) {
       'loading'
     );
     try {
-      const sameKindOld = existingAttachments.filter(a => a.kind === kind);
+      const sameKindOld = existingAttachments.filter(a => a.kind === kind || (kind === 'insurance' && a.kind === 'ins'));
       const { file, replacedIds: rep } = await mergePdfWithExisting(sameKindOld, rawFiles, kindLabel);
       const url = await upload(file);
 
@@ -214,7 +214,7 @@ function editExtractForm(e) {
     '<b>مسار التأمينات</b>' + INS_STEPS.map((t, i) => stepRow('i' + i, `${i + 1}. ${t}`, e.insSteps?.[i])).join('') + money_('ins', 'حساب التأمينات', x.ins) +
     '<b>مسار العمالة (بعد "خلص ومع المهندسة")</b>' + LAB_STEPS.map((t, i) => stepRow('l' + i, `${i + 1}. ${t}`, e.laborSteps?.[i])).join('') + money_('labor', 'حساب العمالة', x.labor) +
     '<b>شهادات الجهاز</b>' + stepRow('cert', 'اتقدمت الشهادات في الجهاز', e.cert) + '<b>المرفقات</b>' +
-    (e.attachments || []).map((a, i) => K('del_' + i, `امسح: ${ATTACH[a.kind]} — ${esc(a.name)}`, false)).join('') + fileInputs(Object.keys(ATTACH)),
+    (e.attachments || []).map((a, i) => K('del_' + i, `امسح: ${ATTACH[a.kind] || a.kind} — ${esc(a.name)}`, false)).join('') + fileInputs(['extract', 'insurance', 'labor']),
   async d => {
     if (uploader?.isUploading()) return 'استنى لحد ما يخلص رفع الملف.';
     const insSteps = INS_STEPS.map((_, i) => readStep(d, 'i' + i)), laborSteps = LAB_STEPS.map((_, i) => readStep(d, 'l' + i));
