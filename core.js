@@ -1,5 +1,6 @@
 const C = window.APP_CONFIG;
 export const DEMO = !C.firebase.apiKey;
+export const UPLOAD_URL = C.uploadUrl || '';
 export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 export const $ = (s, el = document) => el.querySelector(s);
 export const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -10,7 +11,7 @@ export const empty = t => `<div class="card text-center text-muted">${t}</div>`;
 export const stat = (label, value, cls = '') => `<div class="card"><div class="text-xs text-muted">${label}</div><div class="num text-xl font-bold ${cls}">${money(value)} <span class="text-sm">ج.م</span></div></div>`;
 export const table = (heads, rows, none = 'لا يوجد بيانات بعد.') => `<div class="overflow-x-auto"><table class="tbl"><thead><tr>${heads.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.length ? rows.join('') : `<tr><td colspan="${heads.length}" class="text-center text-muted">${none}</td></tr>`}</tbody></table></div>`;
 export const driveUrl = a => /^https:\/\//.test(a.url || '') ? a.url : '#';
-export const ATTACH = { extract: 'المستخلص', ins: 'مخالصة التأمينات', labor: 'مخالصة العمالة' };
+export const ATTACH = { extract: 'المستخلص', ins: 'مخالصة التأمينات', insurance: 'مخالصة التأمينات', labor: 'مخالصة العمالة' };
 export const attachLinks = e => (e.attachments || []).map((a, i) => `<a class="btn btn-o" target="_blank" rel="noopener" href="${esc(driveUrl(a))}">📎 ${ATTACH[a.kind] || 'مرفق'}: ${esc(a.name)}</a>`).join(' ');
 
 /* ---------- البيانات ---------- */
@@ -111,14 +112,23 @@ export async function saveRates(rates) {
 export const addLog = (action, target) => save('log', { id: uid('log'), by: me.uid, byName: me.name, action, target, at: new Date().toISOString() });
 
 export async function upload(file) {
-  if (!C.uploadUrl || DEMO) throw new Error('رفع المرفقات محتاج إعداد Firebase و Apps Script الأول (README).');
+  if (!UPLOAD_URL || DEMO) throw new Error('رفع المرفقات محتاج إعداد Firebase و Apps Script الأول (README).');
   if (file.size > 10 * 1024 * 1024) throw new Error('الملف أكبر من 10 ميجا.');
   const base64 = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1]); r.onerror = no; r.readAsDataURL(file); });
-  const res = await fetch(C.uploadUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+  const res = await fetch(UPLOAD_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
     body: JSON.stringify({ idToken: await auth.currentUser.getIdToken(), name: file.name, mime: file.type, base64 }) });
   const out = await res.json();
   if (!out.url) throw new Error(out.error || 'فشل رفع الملف');
   return out.url;
+}
+
+export async function fetchFileBase64(fileId) {
+  if (!UPLOAD_URL || !fileId || DEMO) return null;
+  const idToken = auth?.currentUser ? await auth.currentUser.getIdToken() : '';
+  const url = `${UPLOAD_URL}?action=fileBase64&id=${encodeURIComponent(fileId)}&idToken=${encodeURIComponent(idToken)}`;
+  const res = await fetch(url);
+  if (!res.ok) return null;
+  return res.json();
 }
 
 /* ---------- الطباعة: زر واحد يطبع الورقة بس ---------- */
