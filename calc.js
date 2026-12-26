@@ -16,11 +16,11 @@ function estimates(ext, op, rates) {
   return { excl: excl, incl: excl * (1 + num(r.vat) / 100), ins: excl * p * num(r.ins) / 100, labor: Math.ceil(labor / step - 1e-9) * step };
 }
 function opFee(op) {
-  if (!op || op.noFee) return 0;
+  if (!op) return 0;
   return op.pricingMode === 'combined' ? num(op.priceCombined) : num(op.priceIns) + num(op.priceLabor);
 }
 function fileFee(op) {
-  if (!op || op.noFee || op.hasFileFee === false || !(op.fileSteps && op.fileSteps.opened && op.fileSteps.opened.done)) return 0;
+  if (!op || op.hasFileFee === false || !(op.fileSteps && op.fileSteps.opened && op.fileSteps.opened.done)) return 0;
   return op.pricingMode === 'combined' ? num(op.priceCombined) : num(op.priceIns);
 }
 function stepDone(arr, i) { return !!(arr && arr[i] && arr[i].done); }
@@ -34,7 +34,7 @@ function extractStatus(e) {
 }
 /* أتعابك المستحقة على مستخلص */
 function extractFee(e, op, rates) {
-  var noFee = !!(e.noFee || (op && op.noFee));
+  var noFee = !!(e && e.noFee);
   var full = noFee ? 0 : opFee(op);
   var ins = stepDone(e.insSteps, 5), lab = stepDone(e.laborSteps, 2), sep = op && op.pricingMode !== 'combined';
   var ready = 0;
