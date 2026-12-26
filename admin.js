@@ -309,28 +309,124 @@ function editExtractForm(e) {
 }
 
 function paymentForm() {
-  const open = statement(db, 'all').items.filter(i => i.remaining > 0.009);
-  form('تسجيل دفعة', grid(
-    S('op', 'العملية', [['bulk', 'دفعة مجمعة'], ...db.ops.map(o => [o.id, o.name])], scope === 'all' ? 'bulk' : scope) + F('amount', 'المبلغ المحصّل', '', 'number', 'required min="0.01" step="0.01"') + F('date', 'التاريخ', today(), 'date', 'required') + F('note', 'طريقة الدفع / ملاحظة')) +
-    (open.length ? '<b>وزّع على الشغل اللي خلص (سيبه فاضي = توزيع تلقائي بالترتيب)</b>' + open.map((i, n) => `<div class="grid grid-cols-[1fr_130px] gap-2 items-center"><span>${esc(i.opName)} — ${esc(i.label)} (باقي ${money(i.remaining)})</span><input class="ctl" type="number" step="0.01" min="0" max="${i.remaining}" name="a${n}"></div>`).join('') : ''),
-  async d => {
-    const amount = num(d.get('amount')), target = d.get('op');
-    let allocations = open.map((i, n) => ({ itemId: i.id, amount: num(d.get('a' + n)) })).filter(a => a.amount > 0);
-    if (!allocations.length) { let left = amount; for (const i of open) { if (left <= 0 || (target !== 'bulk' && i.opId !== target)) continue; const take = Math.min(left, i.remaining); allocations.push({ itemId: i.id, amount: take }); left -= take; } }
-    if (allocations.reduce((s, a) => s + a.amount, 0) > amount + 0.009) return 'التوزيع أكبر من المبلغ.';
-    await save('payments', { id: uid('pay'), opId: target, amount, date: d.get('date'), note: d.get('note') || 'دفعة محصّلة', allocations });
-    await addLog('تسجيل دفعة', `${money(amount)} ج.م`);
-  });
+  const allOpen = statement(db, 'all').items.filter(i => i.remaining > 0.009);
+  const initialTarget = scope === 'all' ? 'bulk' : scope;
+
+  form('تسجيل دفعة',
+    grid(
+      S('op', 'العملية', [['bulk', 'دفعة مجمعة'], ...db.ops.map(o => [o.id, o.name])], initialTarget) +
+      F('amount', 'المبلغ المحصّل', '', 'number', 'required min="0.01" step="0.01"') +
+      F('date', 'التاريخ', today(), 'date', 'required') +
+      F('note', 'طريقة الدفع / ملاحظة')
+    ) +
+    `<div id="pay-items-box" class="flex flex-col gap-2"></div>` +
+    `<div id="pay-summary" class="text-xs bg-low rounded p-2 flex flex-wrap gap-3"></div>`,
+    async d => {
+      const amount = r2(num(d.get('amount')));
+      const target = d.get('op');
+      const eligible = allOpen.filter(i => target === 'bulk' || i.opId === target);
+      const checkedIds = new Set(d.getAll('pick_item'));
+      const chosen = eligible.filter(i => checkedIds.has(i.id));
+
+      if (target === 'bulk' && eligible.length && !chosen.length) {
+        return 'اختار عملية/بند واحد على الأقل من الدوائر.';
+      }
+
+      const pool = chosen.length ? chosen : eligible;
+      let left = amount;
+      const allocations = [];
+      for (const i of pool) {
+        if (left <= 0.009) break;
+        const take = r2(Math.min(left, i.remaining));
+        if (take > 0) {
+          allocations.push({ itemId: i.id, amount: take });
+          left = r2(left - take);
+        }
+      }
+
+      await save('payments', {
+        id: uid('pay'),
+        opId: target,
+        amount,
+        date: d.get('date'),
+        note: d.get('note') || (target === 'bulk' ? 'دفعة مجمعة' : 'دفعة محصّلة'),
+        allocations
+      });
+      await addLog('تسجيل دفعة', `${money(amount)} ج.م`);
+    },
+    f => {
+      const box = $('#pay-items-box', f);
+      const summary = $('#pay-summary', f);
+      const opSel = f.elements.op;
+      const amtInput = f.elements.amount;
+
+      const renderItems = () => {
+        const target = opSel.value;
+        const eligible = allOpen.filter(i => target === 'bulk' || i.opId === target);
+        if (!eligible.length) {
+          box.innerHTML = '<div class="text-muted text-sm">مفيش شغل مفتوح (لم يُصفَّ) للعملية دي.</div>';
+          updateSummary();
+          return;
+        }
+        box.innerHTML =
+          `<div class="flex items-center justify-between gap-2"><b>الشغل اللي لسه متحاسبش عليه (اختار اللي اتحاسب عليه)</b><button type="button" class="btn btn-o !py-1 !px-2 text-xs" data-pick-all>تحديد الكل</button></div>` +
+          eligible.map(i => `
+            <label class="flex items-center justify-between gap-2 bg-low rounded p-2 cursor-pointer">
+              <span class="flex items-center gap-2">
+                <input type="checkbox" name="pick_item" value="${esc(i.id)}" data-rem="${i.remaining}" ${target !== 'bulk' ? 'checked' : ''}>
+                <span><b>${esc(i.opName)}</b> — ${esc(i.label)}</span>
+              </span>
+              <span class="num text-secondary">باقي ${money(i.remaining)}</span>
+            </label>
+          `).join('');
+        updateSummary();
+      };
+
+      const updateSummary = () => {
+        const amt = r2(num(amtInput.value));
+        const checks = [...box.querySelectorAll('input[name="pick_item"]:checked')];
+        const selectedTotal = r2(checks.reduce((s, el) => s + num(el.dataset.rem), 0));
+        const diff = r2(selectedTotal - amt);
+        summary.innerHTML =
+          `<span>المحصّل: <b>${money(amt)}</b></span>` +
+          `<span>إجمالي المحدد: <b>${money(selectedTotal)}</b></span>` +
+          `<span>${diff >= 0 ? `الفرق المتبقي على المحدد: <b>${money(diff)}</b>` : `زيادة عن المحدد: <b>${money(Math.abs(diff))}</b>`}</span>`;
+      };
+
+      box.addEventListener('click', ev => {
+        if (!ev.target.closest('[data-pick-all]')) return;
+        const all = [...box.querySelectorAll('input[name="pick_item"]')];
+        const allChecked = all.length && all.every(c => c.checked);
+        all.forEach(c => { c.checked = !allChecked; });
+        updateSummary();
+      });
+      box.addEventListener('change', updateSummary);
+      amtInput.addEventListener('input', updateSummary);
+      opSel.addEventListener('change', renderItems);
+      renderItems();
+    }
+  );
 }
+
 /* يصرف الرصيد الزيادة من دفعات سابقة على الشغل اللي خلص بعدها */
 async function settleCredit() {
-  const open = statement(db, 'all').items.filter(i => i.remaining > 0.009);
+  const stAll = statement(db, 'all');
+  const remMap = new Map(stAll.items.map(i => [i.id, i.remaining]));
+  const open = stAll.items.filter(i => i.remaining > 0.009);
   let used = 0;
-  const known = new Set(statement(db, 'all').items.map(i => i.id));
+  const known = new Set(stAll.items.map(i => i.id));
   for (const p of db.payments.slice().sort((a, b) => a.date.localeCompare(b.date))) {
-    let credit = num(p.amount) - (p.allocations || []).filter(a => known.has(a.itemId)).reduce((s, a) => s + num(a.amount), 0);
+    let credit = r2(num(p.amount) - (p.allocations || []).filter(a => known.has(a.itemId)).reduce((s, a) => s + num(a.amount), 0));
     const added = [];
-    for (const i of open) { if (credit <= 0.009 || i.remaining <= 0.009 || (p.opId !== 'bulk' && p.opId !== i.opId)) continue; const take = Math.min(credit, i.remaining); added.push({ itemId: i.id, amount: take }); i.remaining -= take; credit -= take; used += take; }
+    for (const i of open) {
+      const rem = remMap.get(i.id) || 0;
+      if (credit <= 0.009 || rem <= 0.009 || (p.opId !== 'bulk' && p.opId !== i.opId)) continue;
+      const take = r2(Math.min(credit, rem));
+      added.push({ itemId: i.id, amount: take });
+      remMap.set(i.id, r2(rem - take));
+      credit = r2(credit - take);
+      used = r2(used + take);
+    }
     if (added.length) await save('payments', { ...p, allocations: [...(p.allocations || []), ...added] });
   }
   if (used) await addLog('تصفية من الرصيد', `${money(used)} ج.م`);
@@ -377,10 +473,19 @@ function opsView() {
 }
 function accView() {
   const s = statement(db, scope);
+  const bulkNote = scope !== 'all' && s.bulkAllocated > 0
+    ? `<div class="text-xs text-secondary mb-3">ملاحظة: تم خصم <b>${money(s.bulkAllocated)}</b> ج.م على بنود هذه العملية من دفعات مجمعة.</div>`
+    : '';
   return head('كشف الحساب والفواتير') + `<div class="flex gap-2 flex-wrap mb-3"><select id="scope" class="ctl !pl-8"><option value="all">حساب مجمع للكل</option>${db.ops.map(o => `<option value="${esc(o.id)}" ${o.id === scope ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select>
     ${can('manage') ? btn('pay', 'تسجيل دفعة', '', 'btn-t') + btn('settle', 'تصفية من الرصيد') + btn('invoice', 'إصدار فاتورة', '', '') : ''}${btn('print-st', '🖨 طباعة الكشف')}</div>
   <div class="grid md:grid-cols-3 gap-3 mb-3">${stat('المستحق من اللي خلص', s.due)}${stat('اللي أخدته', s.paid, 'text-secondary')}${stat(s.balance >= 0 ? 'الباقي ليك' : 'مدفوع بالزيادة', Math.abs(s.balance), 'text-primary')}</div>
-  <div class="card !p-0 mb-3">${table(['العملية', 'البند', 'المستحق', 'اتدفع', 'الباقي'], s.items.map(i => `<tr><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${money(i.amount)}</td><td class="num">${money(i.paid)}</td><td class="num">${money(i.remaining)}</td></tr>`))}</div>
+  ${bulkNote}
+  <div class="card !p-0 mb-3">${table(['العملية', 'البند', 'المستحق', 'اتدفع', 'الباقي'], s.items.map(i => {
+    const split = (i.directPaid || i.bulkPaid)
+      ? `<div class="text-xs text-muted">مباشر: ${money(i.directPaid || 0)} / مجمّع: ${money(i.bulkPaid || 0)}</div>`
+      : '';
+    return `<tr><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${money(i.amount)}</td><td class="num">${money(i.paid)}${split}</td><td class="num">${money(i.remaining)}</td></tr>`;
+  }))}</div>
   <div class="card !p-0 mb-3">${table(['التاريخ', 'ملاحظة', 'المبلغ', ''], s.payments.map(p => `<tr><td class="num">${esc(p.date)}</td><td>${esc(p.note)}</td><td class="num">${money(p.amount)}</td><td>${can('manage') ? btn('del-pay', 'حذف', p.id, 'btn-d') : ''}</td></tr>`), 'لا توجد دفعات.')}</div>
   <div class="card !p-0">${table(['الفاتورة', 'التاريخ', 'الإجمالي', 'الفرونت', ''], db.invoices.map(i => `<tr><td>${esc(i.no)}</td><td class="num">${esc(i.date)}</td><td class="num">${money(i.total)}</td><td>${i.visible ? 'ظاهرة' : 'مخفية'}</td><td class="whitespace-nowrap">${btn('print-inv', '🖨 طباعة', i.id)} ${can('manage') ? btn('toggle-inv', i.visible ? 'إخفاء' : 'إظهار', i.id) + ' ' + btn('del-inv', 'حذف', i.id, 'btn-d') : ''}</td></tr>`), 'لا توجد فواتير.')}</div>`;
 }
