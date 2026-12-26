@@ -15,11 +15,6 @@ function previewUrl(a) {
   return raw.replace(/\/view.*$/, '/preview');
 }
 
-function isImageFile(a) {
-  const raw = driveUrl(a);
-  return /\.(jpe?g|png|webp|gif)(\?|$)/i.test(a.name || raw);
-}
-
 /* ---------- مرفقات المستخلص (3 details فقط + بدون دوران/تكبير + ارتفاع كبير) ---------- */
 function attachmentsDetails(e) {
   const list = e.attachments || [];
@@ -45,14 +40,12 @@ function attachmentsDetails(e) {
     const tabs = items.map((a, i) => {
       const rawUrl = driveUrl(a);
       const prevUrl = previewUrl(a);
-      const isImg = isImageFile(a);
-      return `<button type="button" class="btn btn-o !py-1.5 !px-3 text-sm ${i === 0 ? '!border-primary !bg-mid' : ''}" data-att-pick="${i}" data-src="${esc(prevUrl)}" data-raw="${esc(rawUrl)}" data-img="${isImg ? '1' : '0'}" data-name="${esc(a.name || headingLabel)}">ملف ${i + 1}</button>`;
+      return `<button type="button" class="btn btn-o !py-1.5 !px-3 text-sm ${i === 0 ? '!border-primary !bg-mid' : ''}" data-att-pick="${i}" data-src="${esc(prevUrl)}" data-raw="${esc(rawUrl)}" data-name="${esc(a.name || headingLabel)}">ملف ${i + 1}</button>`;
     }).join('');
 
     const first = items[0];
     const firstRaw = driveUrl(first);
     const firstPrev = previewUrl(first);
-    const firstIsImg = isImageFile(first);
 
     return `
       <details class="border border-line rounded-lg p-4 mb-3" ${kind === 'extract' ? 'open' : ''}>
@@ -62,10 +55,8 @@ function attachmentsDetails(e) {
             <div class="flex items-center gap-1.5 flex-wrap">${tabs}</div>
             <a class="att-raw btn btn-o !py-1.5 !px-3 text-sm" href="${esc(firstRaw)}" target="_blank" rel="noopener">فتح في نافذة جديدة ↗</a>
           </div>
-          <div class="att-stage h-[145vh] min-h-[1100px] bg-black/5 flex items-center justify-center p-2">
-            ${firstIsImg
-              ? `<img class="att-media w-full h-full object-contain bg-white" src="${esc(firstRaw)}" alt="${esc(first.name || headingLabel)}">`
-              : `<iframe class="att-frame w-full h-full border-0 bg-white" loading="lazy" src="${esc(firstPrev)}"></iframe>`}
+          <div class="att-stage bg-black/5 p-2" style="height:1200px;">
+            <iframe class="att-frame w-full h-full border-0 bg-white" loading="lazy" src="${esc(firstPrev)}"></iframe>
           </div>
         </div>
       </details>
@@ -158,9 +149,7 @@ view.addEventListener('click', ev => {
       if (raw) raw.href = pick.dataset.raw;
       const stage = box.querySelector('.att-stage');
       if (stage) {
-        stage.innerHTML = pick.dataset.img === '1'
-          ? `<img class="att-media w-full h-full object-contain bg-white" src="${esc(pick.dataset.raw)}" alt="${esc(pick.dataset.name || '')}">`
-          : `<iframe class="att-frame w-full h-full border-0 bg-white" src="${esc(pick.dataset.src)}"></iframe>`;
+        stage.innerHTML = `<iframe class="att-frame w-full h-full border-0 bg-white" src="${esc(pick.dataset.src)}"></iframe>`;
       }
       return;
     }
