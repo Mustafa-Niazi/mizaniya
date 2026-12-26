@@ -446,13 +446,17 @@ function paymentForm() {
       if (amount >= selectedTotal) {
         for (const i of pool) if (i.remaining > 0.009) allocations.push({ itemId: i.id, amount: r2(i.remaining) });
       } else {
+        let left = amount;
         const diffOpId = d.get('diff_op') || pool[pool.length - 1]?.opId;
         const diffItem = pool.find(i => i.opId === diffOpId) || pool[pool.length - 1];
-        const othersSum = r2(pool.reduce((s, i) => (i.id === diffItem.id ? s : s + i.remaining), 0));
-        const forDiff = r2(Math.max(0, amount - othersSum));
-        for (const i of pool) {
-          if (i.id === diffItem.id) { if (forDiff > 0.009) allocations.push({ itemId: i.id, amount: forDiff }); }
-          else if (i.remaining > 0.009) allocations.push({ itemId: i.id, amount: r2(i.remaining) });
+        const nonDiff = pool.filter(i => i.id !== diffItem?.id);
+        for (const i of nonDiff) {
+          if (left <= 0.009) break;
+          const take = r2(Math.min(left, i.remaining));
+          if (take > 0.009) { allocations.push({ itemId: i.id, amount: take }); left = r2(left - take); }
+        }
+        if (diffItem && left > 0.009) {
+          allocations.push({ itemId: diffItem.id, amount: r2(Math.min(left, diffItem.remaining)) });
         }
       }
       await save('payments', { id: uid('pay'), opId: target, amount, date: d.get('date'), note: d.get('note') || 'دفعة محصّلة', allocations });
@@ -488,7 +492,10 @@ function paymentForm() {
           (extra > 0 ? `<span class="text-primary">رصيد زيادة: <b>${safeMoney(extra)}</b></span>` : `<span>الفرق: <b>${safeMoney(Math.max(0, r2(selectedTotal - amt)))}</b></span>`);
       };
       box.addEventListener('click', ev => { if (!ev.target.closest('[data-pick-all]')) return; const all = [...box.querySelectorAll('input[name="pick_item"]')]; const on = all.every(c => c.checked); all.forEach(c => { c.checked = !on; }); sync(); });
-      box.addEventListener('change', sync); diffBox.addEventListener('change', sync); amtInput.addEventListener('input', sync); opSel.addEventListener('change', renderItems);
+      box.addEventListener('change', sync);
+      diffBox.addEventListener('change', sync);
+      amtInput.addEventListener('input', sync);
+      opSel.addEventListener('change', renderItems);
       renderItems();
     }
   );
