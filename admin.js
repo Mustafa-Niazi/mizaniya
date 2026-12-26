@@ -27,18 +27,68 @@ function form(title, body, onSave, onOpen) {
 const grid = html => `<div class="grid sm:grid-cols-2 gap-3">${html}</div>`;
 
 function opForm(op = {}) {
+  const mode = op.pricingMode || 'separate';
   form(op.id ? 'تعديل العملية' : 'إضافة عملية', grid(
-    F('name', 'اسم العملية', op.name, 'text', 'required') + F('location', 'المكان', op.location) + F('pct', 'نسبة العملية %', op.pct, 'number', 'step="0.01" min="0" required') + F('fileYear', 'سنة الملف', op.fileYear) +
-    F('insNo', 'الرقم التأميني (ملف التأمينات)', op.insNo) + F('officeInsNo', 'الرقم التأميني بالمكتب', op.officeInsNo) + F('laborNo', 'رقم العملية في العمالة', op.laborNo) +
-    S('pricingMode', 'نظام التسعير', [['separate', 'سعر تأمينات + سعر عمالة'], ['combined', 'سعر واحد شامل']], op.pricingMode || 'separate') +
-    F('priceIns', 'سعر التأمينات (أتعابك)', op.priceIns, 'number', 'min="0" step="0.01"') + F('priceLabor', 'سعر العمالة (أتعابك)', op.priceLabor, 'number', 'min="0" step="0.01"') + F('priceCombined', 'السعر المجمع', op.priceCombined, 'number', 'min="0" step="0.01"')) +
-    K('hasFileFee', 'فتح الملف عليه فلوس', op.hasFileFee !== false) + K('noFee', 'عملية قديمة / بدون أتعاب', op.noFee) + K('showPaid', 'إظهار المدفوع (تأمينات وعمالة) في الفرونت', op.showPaidInFront ?? true) + K('showUnpaid', 'إظهار غير المدفوع في الفرونت', op.showUnpaidInFront ?? true) +
-    '<b>خطوات فتح الملف</b>' + FILE_STEPS.map(([k, t]) => stepRow('f_' + k, t, op.fileSteps?.[k])).join('') + F('notes', 'ملاحظات', op.notes),
+    F('name', 'اسم العملية', op.name, 'text', 'required') +
+    F('location', 'المكان', op.location) +
+    F('pct', 'نسبة العملية %', op.pct, 'number', 'step="0.01" min="0" required') +
+    F('fileYear', 'سنة الملف', op.fileYear) +
+    F('insNo', 'الرقم التأميني (ملف التأمينات)', op.insNo) +
+    F('officeInsNo', 'الرقم التأميني بالمكتب', op.officeInsNo) +
+    F('laborNo', 'رقم العملية في العمالة', op.laborNo) +
+    S('pricingMode', 'نظام التسعير', [['separate', 'سعر تأمينات + سعر عمالة'], ['combined', 'سعر واحد شامل']], mode)
+  ) +
+    `<div id="pricing-fields"></div>` +
+    K('hasFileFee', 'فتح الملف عليه فلوس', op.hasFileFee !== false) +
+    K('showPaid', 'إظهار المدفوع (تأمينات وعمالة) في الفرونت', op.showPaidInFront ?? true) +
+    K('showUnpaid', 'إظهار غير المدفوع في الفرونت', op.showUnpaidInFront ?? true) +
+    '<b>خطوات فتح الملف</b>' + FILE_STEPS.map(([k, t]) => stepRow('f_' + k, t, op.fileSteps?.[k])).join('') +
+    F('notes', 'ملاحظات', op.notes),
   async d => {
     const g = n => String(d.get(n) || '').trim();
+    const pricingMode = g('pricingMode') === 'combined' ? 'combined' : 'separate';
     const fileSteps = Object.fromEntries(FILE_STEPS.map(([k]) => [k, readStep(d, 'f_' + k)]));
-    const rec = { ...op, id: op.id || uid('op'), name: g('name'), location: g('location'), pct: num(g('pct')), fileYear: g('fileYear'), insNo: g('insNo'), officeInsNo: g('officeInsNo'), laborNo: g('laborNo'), pricingMode: g('pricingMode'), priceIns: num(g('priceIns')), priceLabor: num(g('priceLabor')), priceCombined: num(g('priceCombined')), hasFileFee: d.has('hasFileFee'), noFee: d.has('noFee'), showPaidInFront: d.has('showPaid'), showUnpaidInFront: d.has('showUnpaid'), fileSteps, notes: g('notes') };
-    await save('ops', rec); await addLog(op.id ? 'تعديل عملية' : 'إضافة عملية', rec.name); opId = rec.id; render();
+    const baseOp = { ...op };
+    delete baseOp.noFee;
+    const rec = {
+      ...baseOp,
+      id: op.id || uid('op'),
+      name: g('name'),
+      location: g('location'),
+      pct: num(g('pct')),
+      fileYear: g('fileYear'),
+      insNo: g('insNo'),
+      officeInsNo: g('officeInsNo'),
+      laborNo: g('laborNo'),
+      pricingMode,
+      priceIns: pricingMode === 'separate' ? num(g('priceIns')) : 0,
+      priceLabor: pricingMode === 'separate' ? num(g('priceLabor')) : 0,
+      priceCombined: pricingMode === 'combined' ? num(g('priceCombined')) : 0,
+      hasFileFee: d.has('hasFileFee'),
+      showPaidInFront: d.has('showPaid'),
+      showUnpaidInFront: d.has('showUnpaid'),
+      fileSteps,
+      notes: g('notes')
+    };
+    await save('ops', rec);
+    await addLog(op.id ? 'تعديل عملية' : 'إضافة عملية', rec.name);
+    opId = rec.id;
+    render();
+  }, f => {
+    const box = $('#pricing-fields', f);
+    const sel = f.elements.pricingMode;
+    const renderPricing = () => {
+      if (sel.value === 'combined') {
+        box.innerHTML = grid(F('priceCombined', 'السعر المجمع (شامل التأمينات والعمالة)', op.priceCombined, 'number', 'min="0" step="0.01"'));
+      } else {
+        box.innerHTML = grid(
+          F('priceIns', 'سعر التأمينات (أتعابك)', op.priceIns, 'number', 'min="0" step="0.01"') +
+          F('priceLabor', 'سعر العمالة (أتعابك)', op.priceLabor, 'number', 'min="0" step="0.01"')
+        );
+      }
+    };
+    renderPricing();
+    sel.addEventListener('change', renderPricing);
   });
 }
 function stepRow(p, label, s = {}) {
