@@ -1,25 +1,31 @@
-const C = window.APP_CONFIG;
-export const DEMO = !C.firebase.apiKey;
+const C = window.APP_CONFIG || { firebase: {}, ownerEmail: '', ownerName: 'المالك', uploadUrl: '' };
+export const DEMO = !(C.firebase && C.firebase.apiKey);
 export const UPLOAD_URL = C.uploadUrl || '';
 export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 export const $ = (s, el = document) => el.querySelector(s);
 export const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 export const uid = p => p + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 export const today = () => new Date().toLocaleDateString('en-CA');
+export const dmy = v => {
+  if (!v) return '—';
+  const m = String(v).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : String(v);
+};
 export const chip = st => `<span class="chip bg-${st.tone} text-on-${st.tone}">${esc(st.text)}</span>`;
 export const empty = t => `<div class="card text-center text-muted">${t}</div>`;
 export const stat = (label, value, cls = '') => `<div class="card"><div class="text-xs text-muted">${label}</div><div class="num text-xl font-bold ${cls}">${money(value)} <span class="text-sm">ج.م</span></div></div>`;
 export const table = (heads, rows, none = 'لا يوجد بيانات بعد.') => `<div class="overflow-x-auto"><table class="tbl"><thead><tr>${heads.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.length ? rows.join('') : `<tr><td colspan="${heads.length}" class="text-center text-muted">${none}</td></tr>`}</tbody></table></div>`;
-export const driveUrl = a => /^https:\/\//.test(a.url || '') ? a.url : '#';
+export const driveUrl = a => /^https:\/\//.test(a?.url || '') ? a.url : '#';
 export const ATTACH = { extract: 'المستخلص', ins: 'مخالصة التأمينات', insurance: 'مخالصة التأمينات', labor: 'مخالصة العمالة', doc: 'مستند الملف' };
 export const attachLinks = e => {
-  const atts = (e.attachments || []).map(a => `<a class="btn btn-o" target="_blank" rel="noopener" href="${esc(driveUrl(a))}">📎 ${ATTACH[a.kind] || 'مرفق'}: ${esc(a.name)}</a>`);
-  const docs = (e.docFiles || []).map(a => `<a class="btn btn-o" target="_blank" rel="noopener" href="${esc(driveUrl(a))}">📄 ${esc(a.title || a.name)}</a>`);
+  const atts = (e?.attachments || []).map(a => `<a class="btn btn-o" target="_blank" rel="noopener" href="${esc(driveUrl(a))}">📎 ${ATTACH[a.kind] || 'مرفق'}: ${esc(a.name)}</a>`);
+  const docs = (e?.docFiles || []).map(a => `<a class="btn btn-o" target="_blank" rel="noopener" href="${esc(driveUrl(a))}">📄 ${esc(a.title || a.name)}</a>`);
   return [...atts, ...docs].join(' ');
 };
 
 /* ---------- البيانات ---------- */
-export const db = { ops: [], extracts: [], payments: [], invoices: [], requests: [], users: [], log: [], rates: DEFAULT_RATES, logConfig: { mode: 'all', viewers: [], users: [] } };
+const defaultRates = () => (typeof DEFAULT_RATES !== 'undefined' ? DEFAULT_RATES : { vat: 14, ins: 18.25, labor: 3, laborAdd: 55, round: 5 });
+export const db = { ops: [], extracts: [], payments: [], invoices: [], requests: [], users: [], log: [], rates: defaultRates(), logConfig: { mode: 'all', viewers: [], users: [] } };
 export let me = null;
 export const can = k => !!me && (me.owner || !!me.perms?.[k]);
 export const canOp = id => !!me && (me.owner || !me.perms?.ops?.length || me.perms.ops.includes(id));
@@ -30,12 +36,12 @@ const demoRead = () => { try { return JSON.parse(localStorage.getItem(DKEY)) || 
 function demoApply() {
   const d = demoRead();
   for (const k of ['ops','extracts','payments','invoices','requests','users','log']) db[k] = d[k] || [];
-  db.rates = d.rates || DEFAULT_RATES;
+  db.rates = d.rates || defaultRates();
   db.logConfig = d.logConfig || { mode: 'all', viewers: [], users: [] };
 }
 
 export async function init({ change, needAuth }) {
-  onChange = () => { db.log.sort((a, b) => b.at.localeCompare(a.at)); change(); };
+  onChange = () => { db.log.sort((a, b) => (b.at || '').localeCompare(a.at || '')); change(); };
   if (DEMO) {
     demoApply();
     try { me = JSON.parse(sessionStorage.getItem(DKEY)); } catch { me = null; }
@@ -51,18 +57,18 @@ export async function init({ change, needAuth }) {
     s => { db[col] = s.docs.map(d => ({ ...d.data(), id: d.id })); onChange(); },
     () => onError('مش قادر أقرأ البيانات من Firebase. راجع القواعد (firestore.rules).'));
   ['ops','extracts','payments','invoices'].forEach(watch);
-  f.onSnapshot(f.doc(store, 'settings', 'rates'), s => { db.rates = s.data()?.rates || DEFAULT_RATES; onChange(); });
+  f.onSnapshot(f.doc(store, 'settings', 'rates'), s => { db.rates = s.data()?.rates || defaultRates(); onChange(); });
   f.onSnapshot(f.doc(store, 'settings', 'logConfig'), s => { if (s.exists()) { db.logConfig = s.data(); onChange(); } });
   if (!needAuth) return;
   let stops = [];
   a.onAuthStateChanged(auth, async user => {
     stops.forEach(s => s()); stops = []; me = null;
     if (user) {
-      if (user.email === C.ownerEmail.toLowerCase()) {
+      if ((user.email || '').toLowerCase() === (C.ownerEmail || '').toLowerCase()) {
         me = { uid: user.uid, name: C.ownerName, owner: true, perms: {} };
         stops.push(watch('users'), watch('log'), watch('requests'));
         const r = f.doc(store, 'settings', 'rates');
-        if (!(await f.getDoc(r)).exists()) await f.setDoc(r, { rates: DEFAULT_RATES });
+        if (!(await f.getDoc(r)).exists()) await f.setDoc(r, { rates: defaultRates() });
       } else {
         const d = await f.getDoc(f.doc(store, 'users', user.uid));
         if (d.exists() && !d.data().disabled) {
@@ -154,7 +160,7 @@ export function printSheet(title, html) {
   if (!area) { area = document.createElement('div'); area.id = 'print-area'; document.body.appendChild(area); }
   area.innerHTML = `<table class="sheet"><thead><tr><td class="gap"></td></tr></thead><tfoot><tr><td class="gap"></td></tr></tfoot><tbody><tr><td class="body">
     <div style="display:flex;justify-content:space-between;border-bottom:2px solid #893312;padding-bottom:8px;margin-bottom:12px">
-      <div><div style="font-size:20px;font-weight:700">الميزانية</div><div style="font-size:15px">${esc(title)}</div></div><div>تاريخ الطباعة: ${today()}</div></div>${html}</td></tr></tbody></table>`;
+      <div><div style="font-size:20px;font-weight:700">الميزانية</div><div style="font-size:15px">${esc(title)}</div></div><div>تاريخ الطباعة: ${esc(dmy(today()))}</div></div>${html}</td></tr></tbody></table>`;
   document.title = 'الميزانية';
   (document.fonts?.ready || Promise.resolve()).then(() => window.print());
 }
@@ -163,11 +169,11 @@ export function printStatement(scope, scopeName) {
   printSheet('كشف حساب — ' + scopeName,
     table(['العملية', 'البند', 'المستحق'], s.items.map(i => `<tr><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${money(i.amount)}</td></tr>`)) +
     '<h3 style="margin:14px 0 6px;font-weight:700">الدفعات</h3>' +
-    table(['التاريخ', 'ملاحظة', 'المبلغ'], s.payments.map(p => `<tr><td>${esc(p.date)}</td><td>${esc(p.note)}</td><td class="num">${money(p.amount)}</td></tr>`)) +
+    table(['التاريخ', 'ملاحظة', 'المبلغ'], s.payments.map(p => `<tr><td>${esc(dmy(p.date))}</td><td>${esc(p.note)}</td><td class="num">${money(p.amount)}</td></tr>`)) +
     `<div style="margin-top:14px;font-size:14px;font-weight:700">إجمالي المستحق: ${money(s.due)} — المدفوع: ${money(s.paid)} — ${s.balance >= 0 ? 'الباقي' : 'مدفوع بالزيادة'}: ${money(Math.abs(s.balance))} ج.م</div>`);
 }
 export function printInvoice(inv) {
-  printSheet('فاتورة ' + inv.no + ' — ' + inv.date,
+  printSheet('فاتورة ' + inv.no + ' — ' + dmy(inv.date),
     table(['م', 'العملية', 'البند', 'المبلغ'], inv.items.map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${money(i.amount)}</td></tr>`)) +
     `<div style="margin-top:12px;font-size:15px;font-weight:700">الإجمالي: ${money(inv.total)} ج.م</div>${inv.notes ? `<p style="margin-top:8px">${esc(inv.notes)}</p>` : ''}`);
 }
