@@ -3,67 +3,65 @@ import { init, db, DEMO, $, $$, esc, chip, empty, stat, table, head, driveUrl, A
 let scope = 'all';
 const view = $('#view');
 
-/* ---------- مرفقات المستخلص (3 details فقط + تطبيق rotations) ---------- */
+/* ---------- مرفقات المستخلص (3 details + اسم المستخلص + تكبير آمن بدون لف iframe) ---------- */
 function attachmentsDetails(e) {
   const list = e.attachments || [];
-  const rotations = e.pageRotations || {};
+  const extTitle = typeof extLabel === 'function' ? extLabel(e) : (e.num || e.id || '');
   const mainKinds = [
-    ['extract', 'المستخلص'],
-    ['insurance', 'مخالصة التأمينات'],
-    ['labor', 'مخالصة العمالة'],
+    ['extract', `المستخلص — ${extTitle}`],
+    ['insurance', `مخالصة التأمينات — ${extTitle}`],
+    ['labor', `مخالصة العمالة — ${extTitle}`],
   ];
 
-  const sections = mainKinds.map(([kind, fallbackLabel]) => {
-    const label = ATTACH[kind] || fallbackLabel;
+  const sections = mainKinds.map(([kind, headingLabel]) => {
     const items = list.filter(a => a.kind === kind);
-    const savedDeg = Number(rotations[kind] || 0);
 
     if (!items.length) {
       return `
-        <details class="border border-line rounded-lg p-3 mb-2">
-          <summary class="cursor-pointer font-semibold">${esc(label)} (0)</summary>
+        <details class="border border-line rounded-lg p-4 mb-3">
+          <summary class="cursor-pointer font-semibold text-base">${esc(headingLabel)}</summary>
           <div class="text-muted text-sm mt-2">لا توجد مرفقات.</div>
         </details>
       `;
     }
 
-    const tabsLinks = items.map((a, i) =>
-      `<a class="btn btn-o !py-1 !px-2 text-xs" href="${esc(driveUrl(a))}" target="_blank" rel="noopener">فتح ملف ${items.length > 1 ? i + 1 : ''} ↗</a>`
-    ).join('');
-
-    const mergedFrames = items.map(a => {
+    const tabs = items.map((a, i) => {
       const rawUrl = driveUrl(a);
       const prevUrl = rawUrl.replace(/\/view.*$/, '/preview');
-      const canEmbed = prevUrl.startsWith('https://drive.google.com/');
-      return canEmbed
-        ? `<iframe class="w-full h-[35vh] min-h-[260px] border-0 block bg-white" loading="lazy" src="${esc(prevUrl)}"></iframe>`
-        : `<div class="p-4 text-center text-muted text-sm">لا توجد معاينة مباشرة للملف (${esc(a.name || label)}).</div>`;
+      const isImg = /\.(jpe?g|png|webp|gif)(\?|$)/i.test(a.name || rawUrl);
+      return `<button type="button" class="btn btn-o !py-1.5 !px-3 text-sm ${i === 0 ? '!border-primary !bg-mid' : ''}" data-att-pick="${i}" data-src="${esc(prevUrl)}" data-raw="${esc(rawUrl)}" data-img="${isImg ? '1' : '0'}">ملف ${i + 1}</button>`;
     }).join('');
 
+    const first = items[0];
+    const firstRaw = driveUrl(first);
+    const firstPrev = firstRaw.replace(/\/view.*$/, '/preview');
+    const firstIsImg = /\.(jpe?g|png|webp|gif)(\?|$)/i.test(first.name || firstRaw);
+
     return `
-      <details class="border border-line rounded-lg p-3 mb-2" ${kind === 'extract' ? 'open' : ''}>
-        <summary class="cursor-pointer font-semibold">${esc(label)} (${items.length})</summary>
-        <div class="att-viewer mt-3 border border-line rounded-lg overflow-hidden bg-low" data-deg="${savedDeg}" data-zoom="1">
-          <div class="flex items-center justify-between gap-2 flex-wrap px-3 py-2 border-b border-line bg-surface">
-            <div class="flex items-center gap-1 flex-wrap">
-              <button type="button" class="btn btn-o !py-1 !px-2.5 text-xs" data-att-zoom="in" title="تكبير">+</button>
-              <button type="button" class="btn btn-o !py-1 !px-2.5 text-xs" data-att-zoom="out" title="تصغير">-</button>
-              <button type="button" class="btn btn-o !py-1 !px-2.5 text-xs" data-att-rot="90" title="تدوير 90 درجة">↻ دوران</button>
-              <button type="button" class="btn btn-o !py-1 !px-2.5 text-xs" data-att-reset>إعادة ضبط</button>
+      <details class="border border-line rounded-lg p-4 mb-3" ${kind === 'extract' ? 'open' : ''}>
+        <summary class="cursor-pointer font-semibold text-base">${esc(headingLabel)}</summary>
+        <div class="att-viewer mt-3 border border-line rounded-lg bg-low overflow-clip" data-deg="0" data-zoom="1">
+          <div class="flex items-center justify-between gap-2 flex-wrap px-3 py-2.5 border-b border-line bg-surface">
+            <div class="flex items-center gap-1.5 flex-wrap">${tabs}</div>
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <button type="button" class="btn btn-o !py-1.5 !px-3 text-sm" data-att-zoom="in" title="تكبير">+</button>
+              <button type="button" class="btn btn-o !py-1.5 !px-3 text-sm" data-att-zoom="out" title="تصغير">-</button>
+              <button type="button" class="btn btn-o !py-1.5 !px-3 text-sm" data-att-rot="90" title="تدوير الصور فقط">↻ صور فقط</button>
+              <button type="button" class="btn btn-o !py-1.5 !px-3 text-sm" data-att-reset>إعادة ضبط</button>
+              <a class="att-raw btn btn-o !py-1.5 !px-3 text-sm" href="${esc(firstRaw)}" target="_blank" rel="noopener">فتح ↗</a>
             </div>
-            <div class="flex items-center gap-1 flex-wrap">${tabsLinks}</div>
           </div>
-          <div class="att-stage overflow-auto h-[38vh] min-h-[280px] bg-black/5 p-2">
-            <div class="att-doc origin-center transition-transform duration-200 flex flex-col gap-2" style="transform: scale(1) rotate(${savedDeg}deg);">
-              ${mergedFrames}
-            </div>
+          <div class="att-stage h-[105vh] min-h-[780px] overflow-auto bg-black/5 flex items-center justify-center p-2">
+            ${firstIsImg
+              ? `<img class="att-media max-h-full max-w-full object-contain transition-transform duration-200" src="${esc(firstRaw)}" alt="${esc(first.name || headingLabel)}">`
+              : `<iframe class="att-frame w-full h-full border-0 bg-white transition-transform duration-200" loading="lazy" src="${esc(firstPrev)}"></iframe>`}
           </div>
         </div>
       </details>
     `;
   }).join('');
 
-  return `<div class="mt-3">${sections}</div>`;
+  return `<div class="mt-3 text-base">${sections}</div>`;
 }
 
 /* ---------- الشاشات ---------- */
@@ -96,7 +94,7 @@ function stepsCard(title, names, steps) {
 
   const body = doneRows.length
     ? doneRows.map(({ n, i, s }) => `
-        <div class="flex items-center gap-2 flex-wrap py-1 border-b border-line/50 last:border-0">
+        <div class="flex items-center gap-2 flex-wrap py-1.5 border-b border-line/50 last:border-0 text-base">
           <span>✅ ${i + 1}. ${esc(n)}</span>
           ${s?.date ? `<span class="num text-xs text-muted bg-low px-2 py-0.5 rounded">${esc(s.date)}</span>` : ''}
           ${s?.note ? `<span class="text-xs text-primary bg-mid/60 px-2 py-0.5 rounded">ملاحظة: ${esc(s.note)}</span>` : ''}
@@ -110,12 +108,13 @@ function extView(e, op) {
   const x = estimates(e, op, db.rates);
   const code = (t, v) => `<div class="card flex justify-between items-center"><div><div class="text-xs text-muted">${t}</div><div class="num text-lg">${esc(v || '—')}</div></div>${v ? `<button class="btn btn-o" data-copy="${esc(v)}">نسخ</button>` : ''}</div>`;
   return `<a class="btn btn-o mb-3" href="#op/${esc(op.id)}">→ رجوع للمستخلصات</a>${head(esc(op.name) + ' — ' + esc(extLabel(e)))}
-  <div class="card mb-3">${chip(extractStatus(e))} أضافه: <b>${esc(e.createdByName || '—')}</b> <span class="num text-muted">${esc((e.createdAt || '').slice(0, 10))}</span>
-    <div class="text-muted">الفترة: ${esc(e.startDate || '—')} ← ${esc(e.endDate || '—')} | تاريخ العلم: ${esc(e.knownDate || '—')}</div><div>${esc(e.notes)}</div></div>
+  <div class="card mb-3 text-base">${chip(extractStatus(e))} أضافه: <b>${esc(e.createdByName || '—')}</b> <span class="num text-muted">${esc((e.createdAt || '').slice(0, 10))}</span>
+    <div class="text-muted">الفترة: ${esc(e.startDate || '—')} ← ${esc(e.endDate || '—')} | تاريخ العلم: ${esc(e.knownDate || '—')}</div>
+    ${e.notes ? `<div class="mt-2 inline-block bg-mid/60 text-primary px-2.5 py-1 rounded text-sm">ملاحظة: ${esc(e.notes)}</div>` : ''}</div>
   <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-3">${stat('قيمة المستخلص', x.excl)}${stat('شامل الضريبة', x.incl)}${stat('التأمينات (تقديري)', x.ins, 'text-primary')}${stat('العمالة (تقديري)', x.labor, 'text-secondary')}
     ${stat('تأمينات اندفعت', e.insPaid)}${stat('عمالة اندفعت', e.laborPaid)}</div>
   <div class="grid md:grid-cols-2 gap-3 mb-3">${code('رقم المستخلص في التأمينات', e.insCode)}${code('رقم المستخلص في العمالة', e.laborCode)}${stepsCard('التأمينات الاجتماعية', INS_STEPS, e.insSteps)}${stepsCard('العمالة غير المنتظمة', LAB_STEPS, e.laborSteps)}</div>
-  <div class="card mb-3">شهادات الجهاز: ${e.cert?.done ? `✅ اتقدمت <span class="num">${esc(e.cert.date)}</span> ${esc(e.cert.note)}` : 'لسه'}</div>
+  <div class="card mb-3 text-base">شهادات الجهاز: ${e.cert?.done ? `✅ اتقدمت <span class="num">${esc(e.cert.date)}</span> ${e.cert.note ? `<span class="text-xs text-primary bg-mid/60 px-2 py-0.5 rounded mr-1">ملاحظة: ${esc(e.cert.note)}</span>` : ''}` : 'لسه'}</div>
   ${attachmentsDetails(e)}`;
 }
 function accView() {
@@ -139,18 +138,41 @@ function render() {
 }
 view.addEventListener('click', ev => {
   const box = ev.target.closest('.att-viewer');
-  if (box && ev.target.closest('[data-att-zoom], [data-att-rot], [data-att-reset]')) {
-    const doc = $('.att-doc', box);
-    let deg = Number(box.dataset.deg || 0);
-    let zoom = Number(box.dataset.zoom || 1);
-    if (ev.target.closest('[data-att-rot]')) deg = (deg + 90) % 360;
-    if (ev.target.closest('[data-att-zoom="in"]')) zoom = Math.min(2.2, +(zoom + 0.15).toFixed(2));
-    if (ev.target.closest('[data-att-zoom="out"]')) zoom = Math.max(0.6, +(zoom - 0.15).toFixed(2));
-    if (ev.target.closest('[data-att-reset]')) { deg = 0; zoom = 1; }
-    box.dataset.deg = deg;
-    box.dataset.zoom = zoom;
-    if (doc) doc.style.transform = `scale(${zoom}) rotate(${deg}deg)`;
-    return;
+  if (box) {
+    const pick = ev.target.closest('[data-att-pick]');
+    if (pick) {
+      box.querySelectorAll('[data-att-pick]').forEach(b => b.classList.remove('!border-primary', '!bg-mid'));
+      pick.classList.add('!border-primary', '!bg-mid');
+      box.dataset.deg = '0';
+      box.dataset.zoom = '1';
+      const raw = box.querySelector('.att-raw');
+      if (raw) raw.href = pick.dataset.raw;
+      const stage = box.querySelector('.att-stage');
+      if (stage) {
+        stage.innerHTML = pick.dataset.img === '1'
+          ? `<img class="att-media max-h-full max-w-full object-contain transition-transform duration-200" src="${esc(pick.dataset.raw)}" alt="">`
+          : `<iframe class="att-frame w-full h-full border-0 bg-white transition-transform duration-200" src="${esc(pick.dataset.src)}"></iframe>`;
+      }
+      return;
+    }
+    if (ev.target.closest('[data-att-zoom], [data-att-rot], [data-att-reset]')) {
+      const media = box.querySelector('.att-media');
+      let deg = Number(box.dataset.deg || 0);
+      let zoom = Number(box.dataset.zoom || 1);
+      if (ev.target.closest('[data-att-rot]') && media) deg = (deg + 90) % 360;
+      if (ev.target.closest('[data-att-zoom="in"]')) zoom = Math.min(2, +(zoom + 0.15).toFixed(2));
+      if (ev.target.closest('[data-att-zoom="out"]')) zoom = Math.max(0.6, +(zoom - 0.15).toFixed(2));
+      if (ev.target.closest('[data-att-reset]')) { deg = 0; zoom = 1; }
+      box.dataset.deg = deg;
+      box.dataset.zoom = zoom;
+      if (media) {
+        media.style.transform = `scale(${zoom}) rotate(${deg}deg)`;
+      } else {
+        const frame = box.querySelector('.att-frame');
+        if (frame) frame.style.transform = `scale(${zoom})`;
+      }
+      return;
+    }
   }
   const c = ev.target.closest('[data-copy]'); if (c) { navigator.clipboard.writeText(c.dataset.copy).then(() => c.textContent = 'اتنسخ ✓'); return; }
   const p = ev.target.closest('[data-print]'); if (!p) return;
