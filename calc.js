@@ -8,11 +8,14 @@ function num(v) { var n = parseFloat(v); return isFinite(n) ? n : 0; }
 function r2Calc(v) { return Math.round((num(v) + Number.EPSILON) * 100) / 100; }
 function money(v) { return num(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
 function extLabel(e) { var s = String((e && e.num) || '').trim(); return (s.indexOf('مستخلص') >= 0 ? s : 'مستخلص (' + s + ')') + ' — ' + ((e && e.type) || 'جاري'); }
-function isArchived(op, extracts) { return !!op.archived || extracts.some(function (e) { return e.opId === op.id && e.type === 'ختامي'; }); }
+function isArchived(op, extracts) {
+  var list = extracts || [];
+  return !!(op && op.archived) || list.some(function (e) { return e.opId === op.id && e.type === 'ختامي'; });
+}
 
 function estimates(ext, op, rates) {
-  var r = ext.rates || rates || DEFAULT_RATES;
-  var excl = num(ext.valueExclVat), p = num(op && op.pct) / 100, step = num(r.round) || 1;
+  var r = (ext && ext.rates) || rates || DEFAULT_RATES;
+  var excl = num(ext && ext.valueExclVat), p = num(op && op.pct) / 100, step = num(r.round) || 1;
   var labor = excl > 0 ? excl * p * num(r.labor) / 100 + num(r.laborAdd) : 0;
   return {
     excl: r2Calc(excl),
@@ -56,13 +59,18 @@ function extractFee(e, op, rates) {
 }
 /* كشف الحساب لعملية أو للكل (opId = 'all') */
 function statement(db, opId) {
-  var ops = db.ops.filter(function (o) { return opId === 'all' || o.id === opId; });
+  var allOps = (db && db.ops) || [];
+  var allExtracts = (db && db.extracts) || [];
+  var allPayments = (db && db.payments) || [];
+  var rates = (db && db.rates) || DEFAULT_RATES;
+
+  var ops = allOps.filter(function (o) { return opId === 'all' || o.id === opId; });
   var items = [];
   ops.forEach(function (op) {
     var f = fileFee(op);
     if (f > 0) items.push({ id: 'file:' + op.id, opId: op.id, opName: op.name, label: 'رسوم فتح الملف', amount: r2Calc(f) });
-    db.extracts.filter(function (e) { return e.opId === op.id; }).forEach(function (e) {
-      var fee = extractFee(e, op, db.rates);
+    allExtracts.filter(function (e) { return e.opId === op.id; }).forEach(function (e) {
+      var fee = extractFee(e, op, rates);
       if (fee.ready > 0) items.push({ id: e.id, opId: op.id, opName: op.name, label: extLabel(e), amount: r2Calc(fee.ready) });
     });
   });
@@ -72,7 +80,7 @@ function statement(db, opId) {
 
   var directPaidBy = {};
   var bulkPaidBy = {};
-  db.payments.forEach(function (p) {
+  allPayments.forEach(function (p) {
     var isBulk = p.opId === 'bulk';
     (p.allocations || []).forEach(function (a) {
       if (!itemMap[a.itemId]) return;
@@ -96,13 +104,13 @@ function statement(db, opId) {
   });
 
   var ids = ops.map(function (o) { return o.id; });
-  var payments = db.payments.filter(function (p) {
+  var payments = allPayments.filter(function (p) {
     return ids.indexOf(p.opId) >= 0 || (opId === 'all' && p.opId === 'bulk');
   });
 
   var knownIds = {};
-  db.ops.forEach(function (o) { knownIds['file:' + o.id] = true; });
-  db.extracts.forEach(function (e) { knownIds[e.id] = true; });
+  allOps.forEach(function (o) { knownIds['file:' + o.id] = true; });
+  allExtracts.forEach(function (e) { knownIds[e.id] = true; });
 
   var unallocated = 0;
   payments.forEach(function (p) {
