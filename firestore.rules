@@ -2,16 +2,31 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     // إيميل المالك (حروف صغيرة)
-    function isOwner() { return request.auth != null && request.auth.token.email == 'mmnnhhee2001@gmail.com'; }
-    function userPath() { return /databases/$(database)/documents/users/$(request.auth.uid); }
-    function staff() { return request.auth != null && exists(userPath()) && get(userPath()).data.get('disabled', false) == false; }
-    function may(p) { return staff() && get(userPath()).data.perms.get(p, false) == true; }
-    function opAllowed(id) { return get(userPath()).data.perms.get('ops', []).size() == 0 || id in get(userPath()).data.perms.ops; }
-    function validMode(data) { return !('valueMode' in data) || data.valueMode in ['incl', 'excl']; }
+    function isOwner() {
+      return request.auth != null && request.auth.token.email == 'mmnnhhee2001@gmail.com';
+    }
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+    function staff() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && userDoc().data.get('disabled', false) == false;
+    }
+    function may(p) {
+      return staff() && userDoc().data.perms.get(p, false) == true;
+    }
+    function opAllowed(id) {
+      return staff()
+        && (userDoc().data.perms.get('ops', []).size() == 0 || id in userDoc().data.perms.ops);
+    }
+    function validMode(data) {
+      return !('valueMode' in data) || data.valueMode in ['incl', 'excl'];
+    }
 
     match /ops/{id} {
       allow read: if true;
-      allow create: if isOwner() || ((may('manage') || may('addOp')) && opAllowed(id));
+      allow create: if isOwner() || may('manage') || (may('addOp') && request.resource.data.createdBy == request.auth.uid);
       allow update: if isOwner() || ((may('manage') || may('edit')) && opAllowed(id));
       allow delete: if isOwner();
     }
@@ -29,10 +44,25 @@ service cloud.firestore {
       allow delete: if isOwner();
     }
 
-    match /payments/{id} { allow read: if true; allow write: if isOwner() || may('manage'); }
-    match /invoices/{id} { allow read: if true; allow write: if isOwner() || may('manage'); }
-    match /settings/{id} { allow read: if true; allow write: if isOwner(); }
-    match /users/{id} { allow read: if isOwner() || (request.auth != null && request.auth.uid == id); allow write: if isOwner(); }
+    match /payments/{id} {
+      allow read: if isOwner() || staff();
+      allow write: if isOwner() || may('manage');
+    }
+
+    match /invoices/{id} {
+      allow read: if isOwner() || staff();
+      allow write: if isOwner() || may('manage');
+    }
+
+    match /settings/{id} {
+      allow read: if true;
+      allow write: if isOwner();
+    }
+
+    match /users/{id} {
+      allow read: if isOwner() || (request.auth != null && request.auth.uid == id);
+      allow write: if isOwner();
+    }
 
     match /log/{id} {
       allow read: if isOwner() || staff();
