@@ -10,7 +10,7 @@ const opById = id => db.ops.find(o => o.id === id);
 const F = (name, label, value = '', type = 'text', extra = '') => `<label class="fld">${label}<input name="${name}" type="${type}" value="${esc(value)}" ${extra}></label>`;
 const S = (name, label, options, value) => `<label class="fld">${label}<select name="${name}" class="!pl-8">${options.map(([v, t]) => `<option value="${esc(v)}" ${v === value ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>`;
 const K = (name, label, on) => `<label class="flex items-center gap-2"><input type="checkbox" name="${name}" ${on ? 'checked' : ''}> ${label}</label>`;
-function form(title, body, onSave) {
+function form(title, body, onSave, onOpen) {
   dlg.innerHTML = `<form class="p-5 flex flex-col gap-3"><h2 class="font-head text-lg font-semibold">${title}</h2>${body}<div class="err text-error"></div><div class="flex gap-2"><button class="btn">حفظ</button><button type="button" class="btn btn-o" data-close>إلغاء</button></div></form>`;
   const f = $('form', dlg);
   $('[data-close]', f).onclick = () => dlg.close();
@@ -20,6 +20,7 @@ function form(title, body, onSave) {
     catch (e) { $('.err', f).textContent = e.code === 'permission-denied' ? 'مالكش صلاحية للعملية دي.' : (e.message || 'حصل خطأ'); }
     b.disabled = false;
   };
+  onOpen?.(f);
   dlg.showModal();
 }
 const grid = html => `<div class="grid sm:grid-cols-2 gap-3">${html}</div>`;
@@ -43,7 +44,7 @@ function stepRow(p, label, s = {}) {
   return `<div class="grid grid-cols-[1fr_auto] sm:grid-cols-[2fr_1fr_2fr] gap-2 items-center bg-low rounded p-2">${K(p + '_done', label, s?.done)}<input class="ctl" type="date" name="${p}_date" value="${esc(s?.date)}"><input class="ctl col-span-2 sm:col-span-1" name="${p}_note" placeholder="ملاحظة" value="${esc(s?.note)}"></div>`;
 }
 const readStep = (d, p) => ({ done: d.has(p + '_done'), date: d.get(p + '_date') || (d.has(p + '_done') ? today() : ''), note: String(d.get(p + '_note') || '').trim() });
-const fileInputs = keys => keys.map(k => `<label class="fld">رفع ${ATTACH[k]} (PDF أو صورة)<input type="file" name="file_${k}" accept="application/pdf,image/*"><span class="up-status text-xs mt-1 block" data-up="${k}"></span></label>`).join('');
+const fileInputs = keys => keys.map(k => `<label class="fld">رفع ${ATTACH[k]} (PDF أو صورة)<input type="file" name="file_${k}" data-up-input="${k}" accept="application/pdf,image/*"><span class="up-status text-xs mt-1 block" data-up="${k}"></span></label>`).join('');
 
 function setUploadStatus(formEl, kind, text, state) {
   const el = formEl?.querySelector(`[data-up="${kind}"]`);
@@ -52,40 +53,51 @@ function setUploadStatus(formEl, kind, text, state) {
   el.className = `up-status text-xs mt-1 block ${state === 'ok' ? 'text-success font-semibold' : state === 'err' ? 'text-error font-semibold' : 'text-secondary'}`;
 }
 
-async function newAttachments(d, formEl) {
-  const out = [];
-  for (const k of Object.keys(ATTACH)) {
-    const file = d.get('file_' + k);
-    if (!file || !file.size) continue;
-    setUploadStatus(formEl, k, `⏳ جاري رفع: ${file.name}...`, 'loading');
+function bindInstantUploads(formEl) {
+  const staged = [];
+  let uploading = 0;
+  const saveBtn = $('button.btn:not(.btn-o)', formEl);
+  const sync = () => {
+    if (!saveBtn) return;
+    saveBtn.disabled = uploading > 0;
+    saveBtn.textContent = uploading > 0 ? 'جاري رفع الملف...' : 'حفظ';
+  };
+  formEl.addEventListener('change', async ev => {
+    const input = ev.target.closest('input[type="file"][data-up-input]');
+    if (!input || !input.files?.length) return;
+    const kind = input.dataset.upInput, file = input.files[0];
+    uploading++; sync();
+    setUploadStatus(formEl, kind, `⏳ جاري رفع: ${file.name}...`, 'loading');
     try {
       const url = await upload(file);
-      setUploadStatus(formEl, k, `✅ تم تحميل: ${file.name}`, 'ok');
-      out.push({ kind: k, name: file.name, url, by: me.name });
+      staged.push({ kind, name: file.name, url, by: me.name });
+      setUploadStatus(formEl, kind, `✅ تم تحميل: ${file.name} (جاهز للحفظ)`, 'ok');
     } catch (e) {
-      setUploadStatus(formEl, k, `❌ فشل الرفع: ${e?.message || 'حصل خطأ'}`, 'err');
-      throw e;
+      setUploadStatus(formEl, kind, `❌ فشل الرفع: ${e?.message || 'حصل خطأ'}`, 'err');
+    } finally {
+      uploading = Math.max(0, uploading - 1); sync();
     }
-  }
-  return out;
+  });
+  return { getStaged: () => staged, isUploading: () => uploading > 0 };
 }
 
 function addExtractForm(op) {
+  let uploader;
   form('إضافة مستخلص — ' + esc(op.name), grid(
     F('num', 'رقم / اسم المستخلص', '', 'text', 'required') + S('type', 'النوع', ['جاري', 'فروق أسعار', 'تعويضات', 'ختامي'].map(x => [x, x]), 'جاري') +
     F('value', 'القيمة', '', 'number', 'required min="0.01" step="0.01"') + S('mode', 'نوع القيمة', [['incl', 'شاملة الضريبة'], ['excl', 'غير شاملة الضريبة']], 'excl') +
     F('startDate', 'بداية الأعمال', '', 'date') + F('endDate', 'نهاية الأعمال', '', 'date') + F('knownDate', 'تاريخ العلم إن المستخلص خلص', '', 'date') + F('notes', 'ملاحظات')) +
     fileInputs(['extract']) + (me.owner ? K('noFee', 'مستخلص قديم / بدون أتعاب', false) : ''),
-  async (d, formEl) => {
+  async d => {
+    if (uploader?.isUploading()) return 'استنى لحد ما يخلص رفع الملف.';
     const n = String(d.get('num')).trim(), type = d.get('type');
     if (db.extracts.some(e => e.opId === op.id && e.type === type && String(e.num).trim() === n)) return 'المستخلص ده متسجل قبل كده بنفس النوع.';
     const value = num(d.get('value'));
-    const attachments = await newAttachments(d, formEl);
     const rec = { id: `${op.id}_${encodeURIComponent(type)}_${encodeURIComponent(n)}`, opId: op.id, num: n, type, valueExclVat: d.get('mode') === 'incl' ? value / (1 + num(db.rates.vat) / 100) : value,
-      startDate: d.get('startDate'), endDate: d.get('endDate'), knownDate: d.get('knownDate'), notes: d.get('notes'), rates: db.rates, attachments, createdBy: me.uid, createdByName: me.name, createdAt: new Date().toISOString() };
+      startDate: d.get('startDate'), endDate: d.get('endDate'), knownDate: d.get('knownDate'), notes: d.get('notes'), rates: db.rates, attachments: uploader?.getStaged() || [], createdBy: me.uid, createdByName: me.name, createdAt: new Date().toISOString() };
     if (me.owner) rec.noFee = d.has('noFee');
     await save('extracts', rec); await addLog('إضافة مستخلص', `${op.name} — ${extLabel(rec)} — ${money(rec.valueExclVat)}`);
-  });
+  }, f => { uploader = bindInstantUploads(f); });
 }
 
 function editExtractForm(e) {
@@ -93,23 +105,24 @@ function editExtractForm(e) {
   const extra = [['ignore', 'تجاهل الزيادة'], ['next_extract', 'تسوية في أول مستخلص بعده'], ['specific_extract', 'تسوية في مستخلص معين'], ['extract', 'حساب المستخلص نفسه'], ['op_fee', 'خصم من أتعابي'], ['client_balance', 'خصم من دفعات / متبقي العملية']];
   const others = [['', '—'], ...db.extracts.filter(o => o.opId === e.opId && o.id !== e.id).map(o => [o.id, extLabel(o)])];
   const money_ = (k, label, est) => grid(F(k + 'Code', 'كود المستخلص', e[k + 'Code']) + F(k + 'Required', 'المبلغ المطلوب', e[k + 'Required'], 'number', 'step="0.01" min="0"') + F(k + 'Paid', `المدفوع (الحسبة ${money(est)})`, e[k + 'Paid'], 'number', 'step="0.01" min="0"') + S(k + 'Extra', 'لو المدفوع أكبر من الحسبة', extra, e[k + 'Extra'] || 'ignore') + S(k + 'Target', 'مستخلص التسوية', others, e[k + 'Target'] || '')).replace(/^/, `<b>${label}</b>`);
+  let uploader;
   form('متابعة — ' + esc(extLabel(e)), grid(
     F('value', 'القيمة بدون ضريبة', e.valueExclVat, 'number', 'step="0.01" min="0.01" required') + F('knownDate', 'تاريخ العلم', e.knownDate, 'date') + F('startDate', 'بداية الأعمال', e.startDate, 'date') + F('endDate', 'نهاية الأعمال', e.endDate, 'date')) + F('notes', 'ملاحظات', e.notes) + (me.owner ? K('noFee', 'بدون أتعاب', e.noFee) : '') +
     '<b>مسار التأمينات</b>' + INS_STEPS.map((t, i) => stepRow('i' + i, `${i + 1}. ${t}`, e.insSteps?.[i])).join('') + money_('ins', 'حساب التأمينات', x.ins) +
     '<b>مسار العمالة (بعد "خلص ومع المهندسة")</b>' + LAB_STEPS.map((t, i) => stepRow('l' + i, `${i + 1}. ${t}`, e.laborSteps?.[i])).join('') + money_('labor', 'حساب العمالة', x.labor) +
     '<b>شهادات الجهاز</b>' + stepRow('cert', 'اتقدمت الشهادات في الجهاز', e.cert) + '<b>المرفقات</b>' +
     (e.attachments || []).map((a, i) => K('del_' + i, `امسح: ${ATTACH[a.kind]} — ${esc(a.name)}`, false)).join('') + fileInputs(Object.keys(ATTACH)),
-  async (d, formEl) => {
+  async d => {
+    if (uploader?.isUploading()) return 'استنى لحد ما يخلص رفع الملف.';
     const insSteps = INS_STEPS.map((_, i) => readStep(d, 'i' + i)), laborSteps = LAB_STEPS.map((_, i) => readStep(d, 'l' + i));
     const skipped = a => a.some((s, i) => s.done && i && !a[i - 1].done);
     if (skipped(insSteps) || skipped(laborSteps)) return 'المراحل لازم تكون بالترتيب.';
     if (laborSteps[0].done && !insSteps[1].done) return 'العمالة ما تبدأش قبل "خلص ومع المهندسة".';
-    const uploaded = await newAttachments(d, formEl);
     const rec = { ...e, valueExclVat: num(d.get('value')), ...(me.owner ? { noFee: d.has('noFee') } : {}), insSteps, laborSteps, cert: readStep(d, 'cert'),
-      attachments: [...(e.attachments || []).filter((_, i) => !d.has('del_' + i)), ...uploaded] };
+      attachments: [...(e.attachments || []).filter((_, i) => !d.has('del_' + i)), ...(uploader?.getStaged() || [])] };
     for (const k of ['knownDate', 'startDate', 'endDate', 'notes', 'insCode', 'insRequired', 'insPaid', 'insExtra', 'insTarget', 'laborCode', 'laborRequired', 'laborPaid', 'laborExtra', 'laborTarget']) rec[k] = d.get(k) || '';
     await save('extracts', rec); await addLog('تحديث مستخلص', `${op.name} — ${extLabel(rec)} — ${extractStatus(rec).text}`);
-  });
+  }, f => { uploader = bindInstantUploads(f); });
 }
 
 function paymentForm() {
