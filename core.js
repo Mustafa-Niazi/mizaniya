@@ -1,5 +1,6 @@
 const C = window.APP_CONFIG || { firebase: {} };
 export const DEMO = !C.firebase?.apiKey;
+export const API_URL = C.uploadUrl || '';
 export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 export const $ = (s, el = document) => el.querySelector(s);
 export const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -55,35 +56,47 @@ export async function init({ change, needAuth } = {}) {
   auth = a.getAuth(inst);
   store = f.getFirestore(inst);
 
+  let alerted = false;
+  const notifyReadError = () => {
+    if (alerted) return;
+    alerted = true;
+    onError('مش قادر أقرأ البيانات من Firebase. راجع القواعد (firestore.rules).');
+  };
+
   const watch = col => f.onSnapshot(
     f.collection(store, col),
     s => { db[col] = s.docs.map(d => ({ ...d.data(), id: d.id })); onChange(); },
-    () => onError('مش قادر أقرأ البيانات من Firebase. راجع القواعد (firestore.rules).')
+    notifyReadError
   );
-  ['ops', 'extracts', 'payments', 'invoices', 'requests'].forEach(watch);
-  f.onSnapshot(f.doc(store, 'settings', 'rates'), s => { db.rates = s.data()?.rates || DEFAULT_RATES; onChange(); });
+
+  ['ops', 'extracts'].forEach(watch);
+  f.onSnapshot(f.doc(store, 'settings', 'rates'), s => { db.rates = s.data()?.rates || DEFAULT_RATES; onChange(); }, notifyReadError);
   f.onSnapshot(f.doc(store, 'settings', 'logConfig'), s => {
     if (s.exists()) db.logConfig = { mode: 'all', viewers: [], users: [], ...s.data() };
     onChange();
-  });
+  }, () => {});
 
-  if (!needAuth) return;
+  if (!needAuth) {
+    f.onSnapshot(f.collection(store, 'invoices'), s => { db.invoices = s.docs.map(d => ({ ...d.data(), id: d.id })); onChange(); }, () => {});
+    return;
+  }
+
   let stops = [];
   a.onAuthStateChanged(auth, async user => {
     stops.forEach(fn => fn());
     stops = [];
     me = null;
     if (user) {
-      if (user.email === String(C.ownerEmail || '').toLowerCase()) {
+      if (user.email?.toLowerCase() === String(C.ownerEmail || '').toLowerCase()) {
         me = { uid: user.uid, name: C.ownerName || 'المالك', owner: true, perms: {} };
-        stops.push(watch('users'), watch('log'));
+        stops.push(watch('payments'), watch('invoices'), watch('requests'), watch('users'), watch('log'));
         const r = f.doc(store, 'settings', 'rates');
         if (!(await f.getDoc(r)).exists()) await f.setDoc(r, { rates: DEFAULT_RATES });
       } else {
         const d = await f.getDoc(f.doc(store, 'users', user.uid));
         if (d.exists() && !d.data().disabled) {
           me = { ...d.data(), uid: user.uid };
-          stops.push(watch('log'));
+          stops.push(watch('payments'), watch('invoices'), watch('requests'), watch('log'));
         } else {
           onError('الحساب ده مالوش صلاحية دخول.');
           await a.signOut(auth);
@@ -132,9 +145,8 @@ export async function save(col, obj) {
   const { id, ...data } = obj;
   if (DEMO) {
     const d = demoRead();
-    if (col === 'logConfig') {
-      d.logConfig = data;
-    } else {
+    if (col === 'logConfig') d.logConfig = data;
+    else {
       d[col] = (d[col] || []).filter(x => x.id !== id);
       d[col].push(obj);
     }
@@ -212,8 +224,7 @@ export function printSheet(title, html) {
   document.title = 'الميزانية';
   (document.fonts?.ready || Promise.resolve()).then(() => window.print());
 }
-export function printStatement(scope, scopeName) {
-  const s = statement(db, scope);
+export function printStatement(scopeName, s) {
   printSheet('كشف حساب — ' + scopeName,
     table(['العملية', 'البند', 'المستحق'], s.items.map(i => `<tr><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${money(i.amount)}</td></tr>`)) +
     '<h3 style="margin:14px 0 6px;font-weight:700">الدفعات</h3>' +
