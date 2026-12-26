@@ -15,7 +15,7 @@ function previewUrl(a) {
   return raw.replace(/\/view.*$/, '/preview');
 }
 
-/* ---------- مرفقات المستخلص (3 details فقط + بدون دوران/تكبير + ارتفاع كبير) ---------- */
+/* ---------- مرفقات المستخلص (3 details فقط + بدون دوران/تكبير + ارتفاع 480px) ---------- */
 function attachmentsDetails(e) {
   const list = e.attachments || [];
   const extTitle = typeof extLabel === 'function' ? extLabel(e) : (e.num || e.id || '');
@@ -55,8 +55,8 @@ function attachmentsDetails(e) {
             <div class="flex items-center gap-1.5 flex-wrap">${tabs}</div>
             <a class="att-raw btn btn-o !py-1.5 !px-3 text-sm" href="${esc(firstRaw)}" target="_blank" rel="noopener">فتح في نافذة جديدة ↗</a>
           </div>
-          <div class="att-stage bg-black/5 p-2" style="height:1200px;">
-            <iframe class="att-frame w-full h-full border-0 bg-white" loading="lazy" src="${esc(firstPrev)}"></iframe>
+          <div class="att-stage h-[480px] bg-low p-0">
+            <iframe class="att-frame block w-full h-full border-0 bg-white" loading="lazy" src="${esc(firstPrev)}"></iframe>
           </div>
         </div>
       </details>
@@ -149,7 +149,7 @@ view.addEventListener('click', ev => {
       if (raw) raw.href = pick.dataset.raw;
       const stage = box.querySelector('.att-stage');
       if (stage) {
-        stage.innerHTML = `<iframe class="att-frame w-full h-full border-0 bg-white" src="${esc(pick.dataset.src)}"></iframe>`;
+        stage.innerHTML = `<iframe class="att-frame block w-full h-full border-0 bg-white" src="${esc(pick.dataset.src)}"></iframe>`;
       }
       return;
     }
