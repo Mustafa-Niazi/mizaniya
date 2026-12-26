@@ -2,7 +2,7 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     // !!! غيّر الإيميل ده لإيميل المالك (حروف صغيرة) !!!
-    function isOwner() { return request.auth != null && request.auth.token.email == 'mmnnhhee2001@icloud.com'; }
+    function isOwner() { return request.auth != null && request.auth.token.email == 'mmnnhhee2001@gmail.com'; }
     function userPath() { return /databases/$(database)/documents/users/$(request.auth.uid); }
     function staff() { return request.auth != null && exists(userPath()) && get(userPath()).data.get('disabled', false) == false; }
     function may(p) { return staff() && get(userPath()).data.perms.get(p, false) == true; }
