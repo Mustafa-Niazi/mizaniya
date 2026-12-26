@@ -13,6 +13,8 @@ const safeExtLabel = e => (typeof g().extLabel === 'function' ? g().extLabel(e) 
 const safeIsArchived = (op, extracts) => (typeof g().isArchived === 'function' ? g().isArchived(op, extracts) : !!op?.archived);
 const safeEstimates = (ext, op, rates) => (typeof g().estimates === 'function' ? g().estimates(ext, op, rates) : { excl: 0, incl: 0, ins: 0, labor: 0 });
 const safeNum = v => (typeof g().num === 'function' ? g().num(v) : (parseFloat(v) || 0));
+const safeMoney = v => (typeof g().money === 'function' ? g().money(v) : safeNum(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+const safeStatement = (d, s) => (typeof g().statement === 'function' ? g().statement(d, s) : { items: [], payments: [], due: 0, paid: 0, allocated: 0, bulkAllocated: 0, unallocated: 0, balance: 0 });
 const safeStepDone = (arr, i) => (typeof g().stepDone === 'function' ? g().stepDone(arr, i) : !!(arr && arr[i] && arr[i].done));
 const safeExtractStatus = e => (typeof g().extractStatus === 'function' ? g().extractStatus(e) : { text: '—', tone: 'info' });
 const fileStepsList = () => g().FILE_STEPS || [['docs', 'الورق معايا'], ['ins', 'اتقدم في التأمينات'], ['labor', 'اتقدم في العمالة'], ['opened', 'الملف اتفتح']];
@@ -24,8 +26,16 @@ function driveId(url) {
   return m ? m[0] : '';
 }
 
+function safeUrl(a) {
+  const raw = String(driveUrl(a) || '').trim();
+  if (!raw) return '';
+  if (/^https?:\/\//i.test(raw)) return raw;
+  return '';
+}
+
 function previewUrl(a) {
-  const raw = driveUrl(a);
+  const raw = safeUrl(a);
+  if (!raw) return '';
   const id = driveId(raw);
   if (id) return `https://drive.google.com/file/d/${id}/preview`;
   return raw.replace(/\/view.*$/, '/preview');
@@ -33,7 +43,7 @@ function previewUrl(a) {
 
 /* ---------- مرفقات المستخلص (3 details فقط + بدون دوران/تكبير + ارتفاع 480px) ---------- */
 function attachmentsDetails(e) {
-  const list = e.attachments || [];
+  const list = Array.isArray(e.attachments) ? e.attachments : [];
   const extTitle = safeExtLabel(e);
   const mainKinds = [
     ['extract', `المستخلص — ${extTitle}`, ['extract']],
@@ -42,7 +52,7 @@ function attachmentsDetails(e) {
   ];
 
   const sections = mainKinds.map(([kind, headingLabel, aliases]) => {
-    const items = list.filter(a => aliases.includes(a.kind));
+    const items = list.filter(a => a && aliases.includes(a.kind) && safeUrl(a));
 
     if (!items.length) {
       return `
@@ -54,13 +64,13 @@ function attachmentsDetails(e) {
     }
 
     const tabs = items.map((a, i) => {
-      const rawUrl = driveUrl(a);
+      const rawUrl = safeUrl(a);
       const prevUrl = previewUrl(a);
       return `<button type="button" class="btn btn-o !py-1.5 !px-3 text-sm ${i === 0 ? '!border-primary !bg-mid' : ''}" data-att-pick="${i}" data-src="${esc(prevUrl)}" data-raw="${esc(rawUrl)}" data-name="${esc(a.name || headingLabel)}">ملف ${i + 1}</button>`;
     }).join('');
 
     const first = items[0];
-    const firstRaw = driveUrl(first);
+    const firstRaw = safeUrl(first);
     const firstPrev = previewUrl(first);
 
     return `
@@ -69,7 +79,7 @@ function attachmentsDetails(e) {
         <div class="att-viewer mt-3 border border-line rounded-lg bg-low overflow-hidden">
           <div class="flex items-center justify-between gap-2 flex-wrap px-3 py-2.5 border-b border-line bg-surface">
             <div class="flex items-center gap-1.5 flex-wrap">${tabs}</div>
-            <a class="att-raw btn btn-o !py-1.5 !px-3 text-sm" href="${esc(firstRaw)}" target="_blank" rel="noopener">فتح في نافذة جديدة ↗</a>
+            <a class="att-raw btn btn-o !py-1.5 !px-3 text-sm" href="${esc(firstRaw)}" target="_blank" rel="noopener noreferrer">فتح في نافذة جديدة ↗</a>
           </div>
           <div class="att-stage h-[480px] bg-low p-0">
             <iframe class="att-frame block w-full h-full border-0 bg-white" loading="lazy" src="${esc(firstPrev)}"></iframe>
@@ -83,12 +93,12 @@ function attachmentsDetails(e) {
 }
 
 function opDocsCard(op) {
-  const docs = Array.isArray(op.docFiles) ? op.docFiles : [];
+  const docs = (Array.isArray(op.docFiles) ? op.docFiles : []).filter(d => d && safeUrl(d));
   if (!docs.length) return '';
   return `<div class="card mb-3">
     <b>مستندات الملف</b>
     <div class="flex flex-wrap gap-2 mt-2">
-      ${docs.map(d => `<a class="btn btn-o" target="_blank" rel="noopener" href="${esc(driveUrl(d))}">📄 ${esc(d.title || d.name || 'مستند')}</a>`).join('')}
+      ${docs.map(d => `<a class="btn btn-o" target="_blank" rel="noopener noreferrer" href="${esc(safeUrl(d))}">📄 ${esc(d.title || d.name || 'مستند')}</a>`).join('')}
     </div>
   </div>`;
 }
@@ -151,7 +161,7 @@ function opView(op) {
     ${op.showPaidInFront ? stat('تأمينات اندفعت', insPaid, 'text-secondary') + stat('عمالة اندفعت', labPaid, 'text-secondary') : ''}</div>
   <div class="card !p-0">${table(['المستخلص', 'القيمة بدون ضريبة', 'شامل الضريبة', 'الحالة', 'أضافه', ''], list.map(e => {
     const x = safeEstimates(e, op, db.rates);
-    return `<tr><td>${esc(safeExtLabel(e))}</td><td class="num">${money(x.excl)}</td><td class="num">${money(x.incl)}</td><td>${chip(safeExtractStatus(e))}</td><td><b>${esc(e.createdByName || '—')}</b></td><td><a class="btn btn-o" href="#ext/${esc(e.id)}">تفاصيل</a></td></tr>`;
+    return `<tr><td>${esc(safeExtLabel(e))}</td><td class="num">${safeMoney(x.excl)}</td><td class="num">${safeMoney(x.incl)}</td><td>${chip(safeExtractStatus(e))}</td><td><b>${esc(e.createdByName || '—')}</b></td><td><a class="btn btn-o" href="#ext/${esc(e.id)}">تفاصيل</a></td></tr>`;
   }), 'لا توجد مستخلصات لهذه العملية.')}</div>`;
 }
 
@@ -189,13 +199,13 @@ function extView(e, op) {
 
 function accView() {
   if (scope !== 'all' && !db.ops.some(o => o.id === scope)) scope = 'all';
-  const s = statement(db, scope);
+  const s = safeStatement(db, scope);
   const invoices = db.invoices.filter(i => i.visible && (scope === 'all' || i.items.some(x => x.opId === scope)));
   return head('كشف الحساب والفواتير') + `<div class="flex gap-2 mb-3 flex-wrap"><select id="scope" class="ctl !pl-8"><option value="all">كل العمليات</option>${db.ops.map(o => `<option value="${esc(o.id)}" ${o.id === scope ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select><button class="btn" data-print="statement">🖨 طباعة الكشف</button></div>
   <div class="grid md:grid-cols-3 gap-3 mb-3">${stat('إجمالي اللي خلص (المستحق)', s.due)}${stat('اللي اندفع', s.paid, 'text-secondary')}${stat(s.balance >= 0 ? 'الباقي ليا (لمصطفي)' : 'ليهم (لماجيك)', Math.abs(s.balance), 'text-primary')}</div>
-  <div class="card !p-0 mb-3">${table(['اسم / رقم الفاتورة', 'التاريخ', 'الإجمالي', ''], invoices.map(i => `<tr><td>${esc(i.no)}</td><td class="num">${esc(fmtDMY(i.date))}</td><td class="num">${money(i.total)}</td><td><button class="btn btn-o" data-print="${esc(i.id)}">🖨 طباعة</button></td></tr>`), 'لا توجد فواتير ظاهرة.')}</div>
-  <div class="card !p-0 mb-3">${table(['العملية', 'البند', 'المستحق', 'اتدفع منه'], s.items.map(i => `<tr><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${money(i.amount)}</td><td class="num">${money(i.paid)}</td></tr>`), 'لا توجد بنود منتهية بعد.')}</div>
-  <div class="card !p-0">${table(['التاريخ', 'ملاحظة', 'المبلغ'], s.payments.map(p => `<tr><td class="num">${esc(fmtDMY(p.date))}</td><td>${esc(p.note)}</td><td class="num">${money(p.amount)}</td></tr>`), 'لا توجد دفعات.')}</div>`;
+  <div class="card !p-0 mb-3">${table(['اسم / رقم الفاتورة', 'التاريخ', 'الإجمالي', ''], invoices.map(i => `<tr><td>${esc(i.no)}</td><td class="num">${esc(fmtDMY(i.date))}</td><td class="num">${safeMoney(i.total)}</td><td><button class="btn btn-o" data-print="${esc(i.id)}">🖨 طباعة</button></td></tr>`), 'لا توجد فواتير ظاهرة.')}</div>
+  <div class="card !p-0 mb-3">${table(['العملية', 'البند', 'المستحق', 'اتدفع منه'], s.items.map(i => `<tr><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${safeMoney(i.amount)}</td><td class="num">${safeMoney(i.paid)}</td></tr>`), 'لا توجد بنود منتهية بعد.')}</div>
+  <div class="card !p-0">${table(['التاريخ', 'ملاحظة', 'المبلغ'], s.payments.map(p => `<tr><td class="num">${esc(fmtDMY(p.date))}</td><td>${esc(p.note)}</td><td class="num">${safeMoney(p.amount)}</td></tr>`), 'لا توجد دفعات.')}</div>`;
 }
 
 function render() {
@@ -227,7 +237,10 @@ view.addEventListener('click', ev => {
   }
   const c = ev.target.closest('[data-copy]');
   if (c) {
-    navigator.clipboard?.writeText(c.dataset.copy).then(() => { c.textContent = 'اتنسخ ✓'; });
+    navigator.clipboard?.writeText(c.dataset.copy).then(() => {
+      c.textContent = 'اتنسخ ✓';
+      setTimeout(() => { c.textContent = 'نسخ'; }, 1200);
+    });
     return;
   }
   const p = ev.target.closest('[data-print]');
