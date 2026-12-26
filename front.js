@@ -3,7 +3,7 @@ import { init, db, DEMO, $, $$, esc, chip, empty, stat, table, head, driveUrl, A
 let scope = 'all';
 const view = $('#view');
 
-/* ---------- مرفقات المستخلص (3 details فقط + دمج الملفات + تحكم) ---------- */
+/* ---------- مرفقات المستخلص (3 details فقط + تطبيق rotations) ---------- */
 function attachmentsDetails(e) {
   const list = e.attachments || [];
   const rotations = e.pageRotations || {};
@@ -90,7 +90,21 @@ function opView(op) {
   <div class="card !p-0">${table(['المستخلص', 'القيمة بدون ضريبة', 'شامل الضريبة', 'الحالة', 'أضافه', ''], list.map(e => { const x = estimates(e, op, db.rates); return `<tr><td>${esc(extLabel(e))}</td><td class="num">${money(x.excl)}</td><td class="num">${money(x.incl)}</td><td>${chip(extractStatus(e))}</td><td><b>${esc(e.createdByName || '—')}</b></td><td><a class="btn btn-o" href="#ext/${esc(e.id)}">تفاصيل</a></td></tr>`; }), 'لا توجد مستخلصات لهذه العملية.')}</div>`;
 }
 function stepsCard(title, names, steps) {
-  return `<div class="card"><b>${title}</b>${names.map((n, i) => { const s = steps?.[i]; return `<div>${s?.done ? '✅' : '⬜'} ${i + 1}. ${n} <span class="num text-muted">${esc(s?.date)}</span> <span class="text-muted">${esc(s?.note)}</span></div>`; }).join('')}</div>`;
+  const doneRows = names
+    .map((n, i) => ({ n, i, s: steps?.[i] }))
+    .filter(({ s }) => s?.done);
+
+  const body = doneRows.length
+    ? doneRows.map(({ n, i, s }) => `
+        <div class="flex items-center gap-2 flex-wrap py-1 border-b border-line/50 last:border-0">
+          <span>✅ ${i + 1}. ${esc(n)}</span>
+          ${s?.date ? `<span class="num text-xs text-muted bg-low px-2 py-0.5 rounded">${esc(s.date)}</span>` : ''}
+          ${s?.note ? `<span class="text-xs text-primary bg-mid/60 px-2 py-0.5 rounded">ملاحظة: ${esc(s.note)}</span>` : ''}
+        </div>
+      `).join('')
+    : `<div class="text-muted text-sm py-1">لا توجد مراحل مكتملة بعد.</div>`;
+
+  return `<div class="card"><b>${title}</b><div class="mt-2">${body}</div></div>`;
 }
 function extView(e, op) {
   const x = estimates(e, op, db.rates);
