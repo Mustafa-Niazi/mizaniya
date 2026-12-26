@@ -45,13 +45,32 @@ function stepRow(p, label, s = {}) {
   return `<div class="grid grid-cols-[1fr_auto] sm:grid-cols-[2fr_1fr_2fr] gap-2 items-center bg-low rounded p-2">${K(p + '_done', label, s?.done)}<input class="ctl" type="date" name="${p}_date" value="${esc(s?.date)}"><input class="ctl col-span-2 sm:col-span-1" name="${p}_note" placeholder="ملاحظة" value="${esc(s?.note)}"></div>`;
 }
 const readStep = (d, p) => ({ done: d.has(p + '_done'), date: d.get(p + '_date') || (d.has(p + '_done') ? today() : ''), note: String(d.get(p + '_note') || '').trim() });
-const fileInputs = keys => keys.map(k => `<label class="fld">رفع ${ATTACH[k]} (PDF أو صورة)<input type="file" name="file_${k}" data-up-input="${k}" accept="application/pdf,image/*"><span class="up-status text-xs mt-1 block" data-up="${k}"></span></label>`).join('');
+const fileInputs = keys => keys.map(k => `<label class="fld">رفع ${ATTACH[k]} (PDF أو صورة)<input type="file" name="file_${k}" data-up-input="${k}" accept="application/pdf,image/*" multiple><span class="up-status text-xs mt-1 block" data-up="${k}"></span></label>`).join('');
 
 function setUploadStatus(formEl, kind, text, state) {
   const el = formEl?.querySelector(`[data-up="${kind}"]`);
   if (!el) return;
   el.textContent = text;
   el.className = `up-status text-xs mt-1 block ${state === 'ok' ? 'text-success font-semibold' : state === 'err' ? 'text-error font-semibold' : 'text-secondary'}`;
+}
+
+async function mergeFilesIfPdf(files, label) {
+  const list = [...files].filter(f => f && f.size);
+  if (list.length <= 1) return list[0] || null;
+
+  const allPdf = list.every(f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name));
+  if (!allPdf || !window.PDFLib?.PDFDocument) return list[0];
+
+  const merged = await window.PDFLib.PDFDocument.create();
+  for (const file of list) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const doc = await window.PDFLib.PDFDocument.load(bytes);
+    const pages = await merged.copyPages(doc, doc.getPageIndices());
+    pages.forEach(p => merged.addPage(p));
+  }
+  const outBytes = await merged.save();
+  const safeName = `${label || 'merged'}-${list.length}-files.pdf`;
+  return new File([outBytes], safeName, { type: 'application/pdf' });
 }
 
 function bindInstantUploads(formEl) {
@@ -66,10 +85,21 @@ function bindInstantUploads(formEl) {
   formEl.addEventListener('change', async ev => {
     const input = ev.target.closest('input[type="file"][data-up-input]');
     if (!input || !input.files?.length) return;
-    const kind = input.dataset.upInput, file = input.files[0];
+    const kind = input.dataset.upInput;
+    const rawFiles = [...input.files];
+    const kindLabel = ATTACH[kind] || kind;
+
     uploading++; sync();
-    setUploadStatus(formEl, kind, `⏳ جاري رفع: ${file.name}...`, 'loading');
+    setUploadStatus(
+      formEl,
+      kind,
+      rawFiles.length > 1
+        ? `⏳ جاري دمج ورفع ${rawFiles.length} ملفات...`
+        : `⏳ جاري رفع: ${rawFiles[0].name}...`,
+      'loading'
+    );
     try {
+      const file = await mergeFilesIfPdf(rawFiles, kindLabel);
       const url = await upload(file);
       staged.push({ kind, name: file.name, url, by: me.name });
       setUploadStatus(formEl, kind, `✅ تم تحميل: ${file.name} (جاهز للحفظ)`, 'ok');
