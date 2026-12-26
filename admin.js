@@ -564,7 +564,7 @@ function logAccessForm() {
     '<b>لو اخترت مستخدمين محددين</b>' + db.users.map(u => K('u_' + u.id, esc(u.name), lc.users?.includes(u.id))).join(''),
     async d => {
       const cfg = { mode: d.get('mode') === 'selected' ? 'selected' : 'all', viewers: db.users.filter(u => d.has('v_' + u.id)).map(u => u.id), users: db.users.filter(u => d.has('u_' + u.id)).map(u => u.id) };
-      await save('settings', { id: 'logConfig', ...cfg });
+      await save('logConfig', { id: 'logConfig', ...cfg });
       db.logConfig = cfg;
       render();
     }
@@ -648,7 +648,7 @@ const ACTIONS = {
   'del-ext': async id => { const e = db.extracts.find(x => x.id === id); if (!ask('تمسح المستخلص ده؟')) return; await remove('extracts', id); await addLog('حذف مستخلص', `${opById(e.opId)?.name} — ${safeExtLabel(e)}`); },
   pay: paymentForm, settle: settleCredit, invoice: invoiceForm,
   'del-pay': async id => { if (!ask('تمسح الدفعة؟')) return; await remove('payments', id); await addLog('حذف دفعة', ''); },
-  'print-st': () => printStatement(scope, scope === 'all' ? 'حساب مجمع' : opById(scope).name),
+  'print-st': () => printStatement(scope === 'all' ? 'حساب مجمع' : (opById(scope)?.name || 'كشف حساب'), safeStatement(db, scope)),
   'print-inv': id => printInvoice(db.invoices.find(i => i.id === id)),
   'toggle-inv': async id => { const i = db.invoices.find(x => x.id === id); await save('invoices', { ...i, visible: !i.visible }); await addLog('ظهور فاتورة', i.no); },
   'del-inv': async id => { if (!ask('تمسح الفاتورة؟')) return; await remove('invoices', id); await addLog('حذف فاتورة', ''); },
