@@ -3,60 +3,67 @@ import { init, db, DEMO, $, $$, esc, chip, empty, stat, table, head, driveUrl, A
 let scope = 'all';
 const view = $('#view');
 
-/* ---------- مرفقات المستخلص (details متداخل) ---------- */
+/* ---------- مرفقات المستخلص (3 details فقط + دمج الملفات + تحكم) ---------- */
 function attachmentsDetails(e) {
   const list = e.attachments || [];
-  if (!list.length) {
-    return `<div class="card"><span class="text-muted">لا توجد مرفقات.</span></div>`;
-  }
+  const rotations = e.pageRotations || {};
+  const mainKinds = [
+    ['extract', 'المستخلص'],
+    ['insurance', 'مخالصة التأمينات'],
+    ['labor', 'مخالصة العمالة'],
+  ];
 
-  const kindOrder = Object.keys(ATTACH);
-  const grouped = new Map();
-  for (const a of list) {
-    const kind = a.kind || 'other';
-    if (!grouped.has(kind)) grouped.set(kind, []);
-    grouped.get(kind).push(a);
-  }
+  const sections = mainKinds.map(([kind, fallbackLabel]) => {
+    const label = ATTACH[kind] || fallbackLabel;
+    const items = list.filter(a => a.kind === kind);
 
-  const sortedKinds = [...grouped.keys()].sort((a, b) => {
-    const ia = kindOrder.indexOf(a), ib = kindOrder.indexOf(b);
-    return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
-  });
-
-  const innerKinds = sortedKinds.map(kind => {
-    const items = grouped.get(kind);
-    const kindLabel = ATTACH[kind] || kind;
-    const filesHtml = items.map(a => {
-      const rawUrl = driveUrl(a);
-      const previewUrl = rawUrl.replace(/\/view.*$/, '/preview');
-      const canEmbed = previewUrl.startsWith('https://drive.google.com/');
+    if (!items.length) {
       return `
-        <div class="border border-line rounded p-2 mb-2 bg-low">
-          <div class="flex items-center justify-between gap-2 flex-wrap mb-2">
-            <span class="font-medium text-sm">${esc(a.name || kindLabel)}</span>
-            <a class="btn btn-o" href="${esc(rawUrl)}" target="_blank" rel="noopener">فتح في تبويب</a>
-          </div>
-          ${canEmbed ? `<iframe class="w-full h-[460px] border border-line rounded bg-white" loading="lazy" src="${esc(previewUrl)}"></iframe>` : ''}
-        </div>
+        <details class="border border-line rounded-lg p-3 mb-2">
+          <summary class="cursor-pointer font-semibold">${esc(label)} (0)</summary>
+          <div class="text-muted text-sm mt-2">لا توجد مرفقات.</div>
+        </details>
       `;
+    }
+
+    const savedDeg = Number(rotations[kind] || 0);
+    const tabsLinks = items.map((a, i) =>
+      `<a class="btn btn-o !py-1 !px-2 text-xs" href="${esc(driveUrl(a))}" target="_blank" rel="noopener">فتح ملف ${items.length > 1 ? i + 1 : ''} ↗</a>`
+    ).join('');
+
+    const mergedFrames = items.map(a => {
+      const rawUrl = driveUrl(a);
+      const prevUrl = rawUrl.replace(/\/view.*$/, '/preview');
+      const canEmbed = prevUrl.startsWith('https://drive.google.com/');
+      return canEmbed
+        ? `<iframe class="w-full h-[82vh] min-h-[680px] border-0 block bg-white" loading="lazy" src="${esc(prevUrl)}"></iframe>`
+        : `<div class="p-4 text-center text-muted text-sm">لا توجد معاينة مباشرة للملف (${esc(a.name || label)}).</div>`;
     }).join('');
 
     return `
-      <details class="border border-line rounded p-3 mb-2">
-        <summary class="cursor-pointer font-semibold">${esc(kindLabel)} (${items.length})</summary>
-        <div class="mt-2">${filesHtml}</div>
+      <details class="border border-line rounded-lg p-3 mb-2" ${kind === 'extract' ? 'open' : ''}>
+        <summary class="cursor-pointer font-semibold">${esc(label)} (${items.length})</summary>
+        <div class="att-viewer mt-3 border border-line rounded-lg overflow-hidden bg-low" data-deg="${savedDeg}" data-zoom="1">
+          <div class="flex items-center justify-between gap-2 flex-wrap px-3 py-2 border-b border-line bg-surface">
+            <div class="flex items-center gap-1 flex-wrap">
+              <button type="button" class="btn btn-o !py-1 !px-2.5 text-xs" data-att-zoom="in" title="تكبير">+</button>
+              <button type="button" class="btn btn-o !py-1 !px-2.5 text-xs" data-att-zoom="out" title="تصغير">-</button>
+              <button type="button" class="btn btn-o !py-1 !px-2.5 text-xs" data-att-rot="90" title="تدوير 90 درجة">↻ دوران</button>
+              <button type="button" class="btn btn-o !py-1 !px-2.5 text-xs" data-att-reset>إعادة ضبط</button>
+            </div>
+            <div class="flex items-center gap-1 flex-wrap">${tabsLinks}</div>
+          </div>
+          <div class="att-stage overflow-auto max-h-[85vh] bg-black/5">
+            <div class="att-stack origin-top transition-transform duration-200" style="transform: scale(1) rotate(${savedDeg}deg);">
+              ${mergedFrames}
+            </div>
+          </div>
+        </div>
       </details>
     `;
   }).join('');
 
-  return `
-    <div class="card">
-      <details open>
-        <summary class="cursor-pointer font-head font-semibold">مرفقات ${esc(extLabel(e))} (${list.length})</summary>
-        <div class="mt-3">${innerKinds}</div>
-      </details>
-    </div>
-  `;
+  return `<div class="mt-3">${sections}</div>`;
 }
 
 /* ---------- الشاشات ---------- */
@@ -117,6 +124,20 @@ function render() {
   view.innerHTML = head('العمليات') + (active.map(opCard).join('') || empty('لا توجد عمليات نشطة.')) + (old.length ? `<h2 class="font-head font-semibold my-3">العمليات المنتهية</h2>` + old.map(opCard).join('') : '');
 }
 view.addEventListener('click', ev => {
+  const box = ev.target.closest('.att-viewer');
+  if (box && ev.target.closest('[data-att-zoom], [data-att-rot], [data-att-reset]')) {
+    const stack = $('.att-stack', box);
+    let deg = Number(box.dataset.deg || 0);
+    let zoom = Number(box.dataset.zoom || 1);
+    if (ev.target.closest('[data-att-rot]')) deg = (deg + 90) % 360;
+    if (ev.target.closest('[data-att-zoom="in"]')) zoom = Math.min(2.2, +(zoom + 0.15).toFixed(2));
+    if (ev.target.closest('[data-att-zoom="out"]')) zoom = Math.max(0.6, +(zoom - 0.15).toFixed(2));
+    if (ev.target.closest('[data-att-reset]')) { deg = 0; zoom = 1; }
+    box.dataset.deg = deg;
+    box.dataset.zoom = zoom;
+    if (stack) stack.style.transform = `scale(${zoom}) rotate(${deg}deg)`;
+    return;
+  }
   const c = ev.target.closest('[data-copy]'); if (c) { navigator.clipboard.writeText(c.dataset.copy).then(() => c.textContent = 'اتنسخ ✓'); return; }
   const p = ev.target.closest('[data-print]'); if (!p) return;
   if (p.dataset.print === 'statement') printStatement(scope, scope === 'all' ? 'كل العمليات' : db.ops.find(o => o.id === scope).name);
