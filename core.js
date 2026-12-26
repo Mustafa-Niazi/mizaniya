@@ -11,19 +11,28 @@ export const empty = t => `<div class="card text-center text-muted">${t}</div>`;
 export const stat = (label, value, cls = '') => `<div class="card"><div class="text-xs text-muted">${label}</div><div class="num text-xl font-bold ${cls}">${money(value)} <span class="text-sm">ج.م</span></div></div>`;
 export const table = (heads, rows, none = 'لا يوجد بيانات بعد.') => `<div class="overflow-x-auto"><table class="tbl"><thead><tr>${heads.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.length ? rows.join('') : `<tr><td colspan="${heads.length}" class="text-center text-muted">${none}</td></tr>`}</tbody></table></div>`;
 export const driveUrl = a => /^https:\/\//.test(a.url || '') ? a.url : '#';
-export const ATTACH = { extract: 'المستخلص', ins: 'مخالصة التأمينات', insurance: 'مخالصة التأمينات', labor: 'مخالصة العمالة' };
-export const attachLinks = e => (e.attachments || []).map((a, i) => `<a class="btn btn-o" target="_blank" rel="noopener" href="${esc(driveUrl(a))}">📎 ${ATTACH[a.kind] || 'مرفق'}: ${esc(a.name)}</a>`).join(' ');
+export const ATTACH = { extract: 'المستخلص', ins: 'مخالصة التأمينات', insurance: 'مخالصة التأمينات', labor: 'مخالصة العمالة', doc: 'مستند الملف' };
+export const attachLinks = e => {
+  const atts = (e.attachments || []).map(a => `<a class="btn btn-o" target="_blank" rel="noopener" href="${esc(driveUrl(a))}">📎 ${ATTACH[a.kind] || 'مرفق'}: ${esc(a.name)}</a>`);
+  const docs = (e.docFiles || []).map(a => `<a class="btn btn-o" target="_blank" rel="noopener" href="${esc(driveUrl(a))}">📄 ${esc(a.title || a.name)}</a>`);
+  return [...atts, ...docs].join(' ');
+};
 
 /* ---------- البيانات ---------- */
-export const db = { ops: [], extracts: [], payments: [], invoices: [], users: [], log: [], rates: DEFAULT_RATES };
-export let me = null; // {uid,name,owner,perms}
+export const db = { ops: [], extracts: [], payments: [], invoices: [], requests: [], users: [], log: [], rates: DEFAULT_RATES, logConfig: { mode: 'all', viewers: [], users: [] } };
+export let me = null;
 export const can = k => !!me && (me.owner || !!me.perms?.[k]);
 export const canOp = id => !!me && (me.owner || !me.perms?.ops?.length || me.perms.ops.includes(id));
 
 let fb, auth, store, onChange = () => {}, onError = m => alert(m);
 const DKEY = 'mizaniya_demo_v1';
 const demoRead = () => { try { return JSON.parse(localStorage.getItem(DKEY)) || {}; } catch { return {}; } };
-function demoApply() { const d = demoRead(); for (const k of ['ops','extracts','payments','invoices','users','log']) db[k] = d[k] || []; db.rates = d.rates || DEFAULT_RATES; }
+function demoApply() {
+  const d = demoRead();
+  for (const k of ['ops','extracts','payments','invoices','requests','users','log']) db[k] = d[k] || [];
+  db.rates = d.rates || DEFAULT_RATES;
+  db.logConfig = d.logConfig || { mode: 'all', viewers: [], users: [] };
+}
 
 export async function init({ change, needAuth }) {
   onChange = () => { db.log.sort((a, b) => b.at.localeCompare(a.at)); change(); };
@@ -43,6 +52,7 @@ export async function init({ change, needAuth }) {
     () => onError('مش قادر أقرأ البيانات من Firebase. راجع القواعد (firestore.rules).'));
   ['ops','extracts','payments','invoices'].forEach(watch);
   f.onSnapshot(f.doc(store, 'settings', 'rates'), s => { db.rates = s.data()?.rates || DEFAULT_RATES; onChange(); });
+  f.onSnapshot(f.doc(store, 'settings', 'logConfig'), s => { if (s.exists()) { db.logConfig = s.data(); onChange(); } });
   if (!needAuth) return;
   let stops = [];
   a.onAuthStateChanged(auth, async user => {
@@ -50,13 +60,15 @@ export async function init({ change, needAuth }) {
     if (user) {
       if (user.email === C.ownerEmail.toLowerCase()) {
         me = { uid: user.uid, name: C.ownerName, owner: true, perms: {} };
-        stops.push(watch('users'), watch('log'));
+        stops.push(watch('users'), watch('log'), watch('requests'));
         const r = f.doc(store, 'settings', 'rates');
         if (!(await f.getDoc(r)).exists()) await f.setDoc(r, { rates: DEFAULT_RATES });
       } else {
         const d = await f.getDoc(f.doc(store, 'users', user.uid));
-        if (d.exists() && !d.data().disabled) { me = { ...d.data(), uid: user.uid }; stops.push(watch('log')); }
-        else { onError('الحساب ده مالوش صلاحية دخول.'); await a.signOut(auth); }
+        if (d.exists() && !d.data().disabled) {
+          me = { ...d.data(), uid: user.uid };
+          stops.push(watch('log'), watch('requests'));
+        } else { onError('الحساب ده مالوش صلاحية دخول.'); await a.signOut(auth); }
       }
     }
     onChange();
@@ -84,7 +96,6 @@ export async function changePassword(pass) {
 export async function createUser({ name, job, username, pass, perms }) {
   username = username.trim().toLowerCase();
   if (DEMO) return save('users', { id: uid('u'), name, job, username, pass, perms });
-  // تطبيق تاني عشان المالك ما يخرجش من حسابه وهو بيعمل حساب جديد
   const second = fb.app.initializeApp(C.firebase, uid('new'));
   try {
     const sa = fb.a.initializeAuth(second, { persistence: fb.a.inMemoryPersistence });
@@ -96,8 +107,15 @@ export async function createUser({ name, job, username, pass, perms }) {
 export async function save(col, obj) {
   const { id, ...data } = obj;
   if (DEMO) {
+    if (col === 'settings' && id === 'logConfig') {
+      const d = demoRead(); d.logConfig = data; localStorage.setItem(DKEY, JSON.stringify(d)); demoApply(); onChange(); return;
+    }
     const d = demoRead(); d[col] = (d[col] || []).filter(x => x.id !== id); d[col].push(obj);
     localStorage.setItem(DKEY, JSON.stringify(d)); demoApply(); onChange(); return;
+  }
+  if (col === 'settings') {
+    await fb.f.setDoc(fb.f.doc(store, 'settings', id), JSON.parse(JSON.stringify(data)));
+    return;
   }
   await fb.f.setDoc(fb.f.doc(store, col, id), JSON.parse(JSON.stringify(data)));
 }
@@ -131,7 +149,6 @@ export async function fetchFileBase64(fileId) {
   return res.json();
 }
 
-/* ---------- الطباعة: زر واحد يطبع الورقة بس ---------- */
 export function printSheet(title, html) {
   let area = $('#print-area');
   if (!area) { area = document.createElement('div'); area.id = 'print-area'; document.body.appendChild(area); }
