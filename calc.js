@@ -67,13 +67,8 @@ function statement(db, opId) {
     });
   });
 
-  var ids = ops.map(function (o) { return o.id; });
   var itemMap = {};
   items.forEach(function (i) { itemMap[i.id] = i; });
-
-  var payments = db.payments.filter(function (p) {
-    return ids.indexOf(p.opId) >= 0 || (opId === 'all' && p.opId === 'bulk');
-  });
 
   var directPaidBy = {};
   var bulkPaidBy = {};
@@ -86,16 +81,37 @@ function statement(db, opId) {
     });
   });
 
+  var allocated = 0;
+  var bulkAllocated = 0;
   items.forEach(function (i) {
     var direct = r2Calc(directPaidBy[i.id] || 0);
     var bulk = r2Calc(bulkPaidBy[i.id] || 0);
+    var totalPaid = r2Calc(direct + bulk);
     i.directPaid = direct;
     i.bulkPaid = bulk;
-    i.paid = opId === 'all' ? r2Calc(direct + bulk) : direct;
-    i.remaining = r2Calc(Math.max(0, i.amount - r2Calc(direct + bulk)));
+    i.paid = totalPaid;
+    i.remaining = r2Calc(Math.max(0, i.amount - totalPaid));
+    allocated = r2Calc(allocated + Math.min(i.amount, totalPaid));
+    bulkAllocated = r2Calc(bulkAllocated + Math.min(i.amount, bulk));
+  });
+
+  var ids = ops.map(function (o) { return o.id; });
+  var payments = db.payments.filter(function (p) {
+    return ids.indexOf(p.opId) >= 0 || (opId === 'all' && p.opId === 'bulk');
   });
 
   var due = r2Calc(items.reduce(function (s, i) { return s + i.amount; }, 0));
   var paid = r2Calc(payments.reduce(function (s, p) { return s + num(p.amount); }, 0));
-  return { items: items, payments: payments, due: due, paid: paid, balance: r2Calc(due - paid) };
+  var remainingItems = r2Calc(items.reduce(function (s, i) { return s + i.remaining; }, 0));
+  var balance = opId === 'all' ? r2Calc(due - paid) : remainingItems;
+
+  return {
+    items: items,
+    payments: payments,
+    due: due,
+    paid: paid,
+    allocated: allocated,
+    bulkAllocated: bulkAllocated,
+    balance: balance
+  };
 }
