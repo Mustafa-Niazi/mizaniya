@@ -247,7 +247,7 @@ view.addEventListener('click', ev => {
   if (!p) return;
   if (p.dataset.print === 'statement') {
     const opName = scope === 'all' ? 'كل العمليات' : (db.ops.find(o => o.id === scope)?.name || 'كشف حساب');
-    printStatement(scope, opName);
+    printStatement(opName, safeStatement(db, scope));
   } else {
     const inv = db.invoices.find(i => i.id === p.dataset.print);
     if (inv) printInvoice(inv);
