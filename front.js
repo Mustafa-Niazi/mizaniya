@@ -3,18 +3,35 @@ import { init, db, DEMO, $, $$, esc, chip, empty, stat, table, head, driveUrl, A
 let scope = 'all';
 const view = $('#view');
 
-/* ---------- مرفقات المستخلص (3 details + اسم المستخلص + تكبير آمن بدون لف iframe) ---------- */
+function driveId(url) {
+  const m = String(url || '').match(/[-\w]{25,}/);
+  return m ? m[0] : '';
+}
+
+function previewUrl(a) {
+  const raw = driveUrl(a);
+  const id = driveId(raw);
+  if (id) return `https://drive.google.com/file/d/${id}/preview`;
+  return raw.replace(/\/view.*$/, '/preview');
+}
+
+function isImageFile(a) {
+  const raw = driveUrl(a);
+  return /\.(jpe?g|png|webp|gif)(\?|$)/i.test(a.name || raw);
+}
+
+/* ---------- مرفقات المستخلص (3 details فقط + بدون دوران/تكبير + ارتفاع كبير) ---------- */
 function attachmentsDetails(e) {
   const list = e.attachments || [];
   const extTitle = typeof extLabel === 'function' ? extLabel(e) : (e.num || e.id || '');
   const mainKinds = [
-    ['extract', `المستخلص — ${extTitle}`],
-    ['insurance', `مخالصة التأمينات — ${extTitle}`],
-    ['labor', `مخالصة العمالة — ${extTitle}`],
+    ['extract', `المستخلص — ${extTitle}`, ['extract']],
+    ['insurance', `مخالصة التأمينات — ${extTitle}`, ['insurance', 'ins']],
+    ['labor', `مخالصة العمالة — ${extTitle}`, ['labor']],
   ];
 
-  const sections = mainKinds.map(([kind, headingLabel]) => {
-    const items = list.filter(a => a.kind === kind);
+  const sections = mainKinds.map(([kind, headingLabel, aliases]) => {
+    const items = list.filter(a => aliases.includes(a.kind));
 
     if (!items.length) {
       return `
@@ -27,34 +44,28 @@ function attachmentsDetails(e) {
 
     const tabs = items.map((a, i) => {
       const rawUrl = driveUrl(a);
-      const prevUrl = rawUrl.replace(/\/view.*$/, '/preview');
-      const isImg = /\.(jpe?g|png|webp|gif)(\?|$)/i.test(a.name || rawUrl);
-      return `<button type="button" class="btn btn-o !py-1.5 !px-3 text-sm ${i === 0 ? '!border-primary !bg-mid' : ''}" data-att-pick="${i}" data-src="${esc(prevUrl)}" data-raw="${esc(rawUrl)}" data-img="${isImg ? '1' : '0'}">ملف ${i + 1}</button>`;
+      const prevUrl = previewUrl(a);
+      const isImg = isImageFile(a);
+      return `<button type="button" class="btn btn-o !py-1.5 !px-3 text-sm ${i === 0 ? '!border-primary !bg-mid' : ''}" data-att-pick="${i}" data-src="${esc(prevUrl)}" data-raw="${esc(rawUrl)}" data-img="${isImg ? '1' : '0'}" data-name="${esc(a.name || headingLabel)}">ملف ${i + 1}</button>`;
     }).join('');
 
     const first = items[0];
     const firstRaw = driveUrl(first);
-    const firstPrev = firstRaw.replace(/\/view.*$/, '/preview');
-    const firstIsImg = /\.(jpe?g|png|webp|gif)(\?|$)/i.test(first.name || firstRaw);
+    const firstPrev = previewUrl(first);
+    const firstIsImg = isImageFile(first);
 
     return `
       <details class="border border-line rounded-lg p-4 mb-3" ${kind === 'extract' ? 'open' : ''}>
         <summary class="cursor-pointer font-semibold text-base">${esc(headingLabel)}</summary>
-        <div class="att-viewer mt-3 border border-line rounded-lg bg-low overflow-clip" data-deg="0" data-zoom="1">
+        <div class="att-viewer mt-3 border border-line rounded-lg bg-low overflow-hidden">
           <div class="flex items-center justify-between gap-2 flex-wrap px-3 py-2.5 border-b border-line bg-surface">
             <div class="flex items-center gap-1.5 flex-wrap">${tabs}</div>
-            <div class="flex items-center gap-1.5 flex-wrap">
-              <button type="button" class="btn btn-o !py-1.5 !px-3 text-sm" data-att-zoom="in" title="تكبير">+</button>
-              <button type="button" class="btn btn-o !py-1.5 !px-3 text-sm" data-att-zoom="out" title="تصغير">-</button>
-              <button type="button" class="btn btn-o !py-1.5 !px-3 text-sm" data-att-rot="90" title="تدوير الصور فقط">↻ صور فقط</button>
-              <button type="button" class="btn btn-o !py-1.5 !px-3 text-sm" data-att-reset>إعادة ضبط</button>
-              <a class="att-raw btn btn-o !py-1.5 !px-3 text-sm" href="${esc(firstRaw)}" target="_blank" rel="noopener">فتح ↗</a>
-            </div>
+            <a class="att-raw btn btn-o !py-1.5 !px-3 text-sm" href="${esc(firstRaw)}" target="_blank" rel="noopener">فتح في نافذة جديدة ↗</a>
           </div>
-          <div class="att-stage h-[105vh] min-h-[780px] overflow-auto bg-black/5 flex items-center justify-center p-2">
+          <div class="att-stage h-[145vh] min-h-[1100px] bg-black/5 flex items-center justify-center p-2">
             ${firstIsImg
-              ? `<img class="att-media max-h-full max-w-full object-contain transition-transform duration-200" src="${esc(firstRaw)}" alt="${esc(first.name || headingLabel)}">`
-              : `<iframe class="att-frame w-full h-full border-0 bg-white transition-transform duration-200" loading="lazy" src="${esc(firstPrev)}"></iframe>`}
+              ? `<img class="att-media w-full h-full object-contain bg-white" src="${esc(firstRaw)}" alt="${esc(first.name || headingLabel)}">`
+              : `<iframe class="att-frame w-full h-full border-0 bg-white" loading="lazy" src="${esc(firstPrev)}"></iframe>`}
           </div>
         </div>
       </details>
@@ -143,33 +154,13 @@ view.addEventListener('click', ev => {
     if (pick) {
       box.querySelectorAll('[data-att-pick]').forEach(b => b.classList.remove('!border-primary', '!bg-mid'));
       pick.classList.add('!border-primary', '!bg-mid');
-      box.dataset.deg = '0';
-      box.dataset.zoom = '1';
       const raw = box.querySelector('.att-raw');
       if (raw) raw.href = pick.dataset.raw;
       const stage = box.querySelector('.att-stage');
       if (stage) {
         stage.innerHTML = pick.dataset.img === '1'
-          ? `<img class="att-media max-h-full max-w-full object-contain transition-transform duration-200" src="${esc(pick.dataset.raw)}" alt="">`
-          : `<iframe class="att-frame w-full h-full border-0 bg-white transition-transform duration-200" src="${esc(pick.dataset.src)}"></iframe>`;
-      }
-      return;
-    }
-    if (ev.target.closest('[data-att-zoom], [data-att-rot], [data-att-reset]')) {
-      const media = box.querySelector('.att-media');
-      let deg = Number(box.dataset.deg || 0);
-      let zoom = Number(box.dataset.zoom || 1);
-      if (ev.target.closest('[data-att-rot]') && media) deg = (deg + 90) % 360;
-      if (ev.target.closest('[data-att-zoom="in"]')) zoom = Math.min(2, +(zoom + 0.15).toFixed(2));
-      if (ev.target.closest('[data-att-zoom="out"]')) zoom = Math.max(0.6, +(zoom - 0.15).toFixed(2));
-      if (ev.target.closest('[data-att-reset]')) { deg = 0; zoom = 1; }
-      box.dataset.deg = deg;
-      box.dataset.zoom = zoom;
-      if (media) {
-        media.style.transform = `scale(${zoom}) rotate(${deg}deg)`;
-      } else {
-        const frame = box.querySelector('.att-frame');
-        if (frame) frame.style.transform = `scale(${zoom})`;
+          ? `<img class="att-media w-full h-full object-contain bg-white" src="${esc(pick.dataset.raw)}" alt="${esc(pick.dataset.name || '')}">`
+          : `<iframe class="att-frame w-full h-full border-0 bg-white" src="${esc(pick.dataset.src)}"></iframe>`;
       }
       return;
     }
