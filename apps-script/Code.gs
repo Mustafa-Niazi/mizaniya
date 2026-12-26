@@ -1,7 +1,7 @@
 // املا الثلاثة دول
 var PROJECT_ID = 'mizaniya-4ec0f';
 var API_KEY = 'AIzaSyAn-nXkRDfWNtrG7q0e4WuoqMkW0zh5XVc';
-var OWNER_EMAIL = 'mmnnhhee2001@icloud.com';
+var OWNER_EMAIL = 'mmnnhhee2001@gmail.com';
 
 /* شغّل الدالة دي مرة واحدة: بتعمل الشيت وتحدثه كل 5 دقايق */
 function setup() {
