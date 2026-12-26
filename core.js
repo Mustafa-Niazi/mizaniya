@@ -13,14 +13,21 @@ export const dmy = s => {
 };
 export const chip = st => `<span class="chip bg-${st.tone} text-on-${st.tone}">${esc(st.text)}</span>`;
 export const empty = t => `<div class="card text-center text-muted">${t}</div>`;
-export const stat = (label, value, cls = '') => `<div class="card"><div class="text-xs text-muted">${label}</div><div class="num text-xl font-bold ${cls}">${money(value)} <span class="text-sm">ج.م</span></div></div>`;
+
+const FALLBACK_RATES = { vat: 14, ins: 0, labor: 0, laborAdd: 0, round: 1 };
+const getRates = () => globalThis.DEFAULT_RATES || FALLBACK_RATES;
+const fmtMoney = v => (typeof globalThis.money === 'function'
+  ? globalThis.money(v)
+  : (parseFloat(v) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+
+export const stat = (label, value, cls = '') => `<div class="card"><div class="text-xs text-muted">${label}</div><div class="num text-xl font-bold ${cls}">${fmtMoney(value)} <span class="text-sm">ج.م</span></div></div>`;
 export const table = (heads, rows, none = 'لا يوجد بيانات بعد.') => `<div class="overflow-x-auto"><table class="tbl"><thead><tr>${heads.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.length ? rows.join('') : `<tr><td colspan="${heads.length}" class="text-center text-muted">${none}</td></tr>`}</tbody></table></div>`;
 export const driveUrl = a => /^https:\/\//.test(a?.url || '') ? a.url : '#';
 export const ATTACH = { extract: 'المستخلص', ins: 'مخالصة التأمينات', insurance: 'مخالصة التأمينات', labor: 'مخالصة العمالة' };
 export const attachLinks = e => (e.attachments || []).map(a => `<a class="btn btn-o" target="_blank" rel="noopener" href="${esc(driveUrl(a))}">📎 ${ATTACH[a.kind] || 'مرفق'}: ${esc(a.name)}</a>`).join(' ');
 
 /* ---------- البيانات ---------- */
-export const db = { ops: [], extracts: [], payments: [], invoices: [], users: [], log: [], requests: [], logConfig: { mode: 'all', viewers: [], users: [] }, rates: DEFAULT_RATES };
+export const db = { ops: [], extracts: [], payments: [], invoices: [], users: [], log: [], requests: [], logConfig: { mode: 'all', viewers: [], users: [] }, rates: getRates() };
 export let me = null;
 export const can = k => !!me && (me.owner || !!me.perms?.[k]);
 export const canOp = id => !!me && (me.owner || !me.perms?.ops?.length || me.perms.ops.includes(id));
@@ -33,7 +40,7 @@ function demoApply() {
   const d = demoRead();
   for (const k of ['ops', 'extracts', 'payments', 'invoices', 'users', 'log', 'requests']) db[k] = d[k] || [];
   db.logConfig = d.logConfig || { mode: 'all', viewers: [], users: [] };
-  db.rates = d.rates || DEFAULT_RATES;
+  db.rates = d.rates || getRates();
 }
 
 export async function init({ change, needAuth } = {}) {
@@ -69,8 +76,14 @@ export async function init({ change, needAuth } = {}) {
     notifyReadError
   );
 
+  const watchMyRequests = uidVal => f.onSnapshot(
+    f.query(f.collection(store, 'requests'), f.where('by', '==', uidVal)),
+    s => { db.requests = s.docs.map(d => ({ ...d.data(), id: d.id })); onChange(); },
+    notifyReadError
+  );
+
   ['ops', 'extracts'].forEach(watch);
-  f.onSnapshot(f.doc(store, 'settings', 'rates'), s => { db.rates = s.data()?.rates || DEFAULT_RATES; onChange(); }, notifyReadError);
+  f.onSnapshot(f.doc(store, 'settings', 'rates'), s => { db.rates = s.data()?.rates || getRates(); onChange(); }, notifyReadError);
   f.onSnapshot(f.doc(store, 'settings', 'logConfig'), s => {
     if (s.exists()) db.logConfig = { mode: 'all', viewers: [], users: [], ...s.data() };
     onChange();
@@ -86,17 +99,18 @@ export async function init({ change, needAuth } = {}) {
     stops.forEach(fn => fn());
     stops = [];
     me = null;
+    db.requests = [];
     if (user) {
       if (user.email?.toLowerCase() === String(C.ownerEmail || '').toLowerCase()) {
         me = { uid: user.uid, name: C.ownerName || 'المالك', owner: true, perms: {} };
         stops.push(watch('payments'), watch('invoices'), watch('requests'), watch('users'), watch('log'));
         const r = f.doc(store, 'settings', 'rates');
-        if (!(await f.getDoc(r)).exists()) await f.setDoc(r, { rates: DEFAULT_RATES });
+        if (!(await f.getDoc(r)).exists()) await f.setDoc(r, { rates: getRates() });
       } else {
         const d = await f.getDoc(f.doc(store, 'users', user.uid));
         if (d.exists() && !d.data().disabled) {
           me = { ...d.data(), uid: user.uid };
-          stops.push(watch('payments'), watch('invoices'), watch('requests'), watch('log'));
+          stops.push(watch('payments'), watch('invoices'), watchMyRequests(user.uid), watch('log'));
         } else {
           onError('الحساب ده مالوش صلاحية دخول.');
           await a.signOut(auth);
@@ -226,15 +240,15 @@ export function printSheet(title, html) {
 }
 export function printStatement(scopeName, s) {
   printSheet('كشف حساب — ' + scopeName,
-    table(['العملية', 'البند', 'المستحق'], s.items.map(i => `<tr><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${money(i.amount)}</td></tr>`)) +
+    table(['العملية', 'البند', 'المستحق'], s.items.map(i => `<tr><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${fmtMoney(i.amount)}</td></tr>`)) +
     '<h3 style="margin:14px 0 6px;font-weight:700">الدفعات</h3>' +
-    table(['التاريخ', 'ملاحظة', 'المبلغ'], s.payments.map(p => `<tr><td>${esc(dmy(p.date))}</td><td>${esc(p.note)}</td><td class="num">${money(p.amount)}</td></tr>`)) +
-    `<div style="margin-top:14px;font-size:14px;font-weight:700">إجمالي المستحق: ${money(s.due)} — المدفوع: ${money(s.paid)} — ${s.balance >= 0 ? 'الباقي' : 'مدفوع بالزيادة'}: ${money(Math.abs(s.balance))} ج.م</div>`);
+    table(['التاريخ', 'ملاحظة', 'المبلغ'], s.payments.map(p => `<tr><td>${esc(dmy(p.date))}</td><td>${esc(p.note)}</td><td class="num">${fmtMoney(p.amount)}</td></tr>`)) +
+    `<div style="margin-top:14px;font-size:14px;font-weight:700">إجمالي المستحق: ${fmtMoney(s.due)} — المدفوع: ${fmtMoney(s.paid)} — ${s.balance >= 0 ? 'الباقي' : 'مدفوع بالزيادة'}: ${fmtMoney(Math.abs(s.balance))} ج.م</div>`);
 }
 export function printInvoice(inv) {
   printSheet('فاتورة ' + inv.no + ' — ' + dmy(inv.date),
-    table(['م', 'العملية', 'البند', 'المبلغ'], inv.items.map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${money(i.amount)}</td></tr>`)) +
-    `<div style="margin-top:12px;font-size:15px;font-weight:700">الإجمالي: ${money(inv.total)} ج.م</div>${inv.notes ? `<p style="margin-top:8px">${esc(inv.notes)}</p>` : ''}`);
+    table(['م', 'العملية', 'البند', 'المبلغ'], inv.items.map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${fmtMoney(i.amount)}</td></tr>`)) +
+    `<div style="margin-top:12px;font-size:15px;font-weight:700">الإجمالي: ${fmtMoney(inv.total)} ج.م</div>${inv.notes ? `<p style="margin-top:8px">${esc(inv.notes)}</p>` : ''}`);
 }
 export function head(title) {
   return `<div class="flex items-center justify-between gap-2 flex-wrap mb-4"><h1 class="font-head text-xl font-bold">${title}</h1></div>`;
