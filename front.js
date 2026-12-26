@@ -2,6 +2,11 @@ import { init, db, DEMO, $, $$, esc, chip, empty, stat, table, head, driveUrl, A
 
 let scope = 'all';
 const view = $('#view');
+const fmtDMY = v => {
+  if (!v) return '—';
+  const m = String(v).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : esc(v);
+};
 
 function driveId(url) {
   const m = String(url || '').match(/[-\w]{25,}/);
@@ -66,6 +71,17 @@ function attachmentsDetails(e) {
   return `<div class="mt-3 text-base">${sections}</div>`;
 }
 
+function opDocsCard(op) {
+  const docs = Array.isArray(op.docFiles) ? op.docFiles : [];
+  if (!docs.length) return '';
+  return `<div class="card mb-3">
+    <b>مستندات الملف</b>
+    <div class="flex flex-wrap gap-2 mt-2">
+      ${docs.map(d => `<a class="btn btn-o" target="_blank" rel="noopener" href="${esc(driveUrl(d))}">📄 ${esc(d.title || d.name || 'مستند')}</a>`).join('')}
+    </div>
+  </div>`;
+}
+
 /* ---------- الشاشات ---------- */
 function opCard(op) {
   const list = db.extracts.filter(e => e.opId === op.id);
@@ -79,11 +95,39 @@ function opView(op) {
   let insDue = 0, labDue = 0, insPaid = 0, labPaid = 0;
   list.forEach(e => { const x = estimates(e, op, db.rates); insPaid += num(e.insPaid); labPaid += num(e.laborPaid);
     if (!stepDone(e.insSteps, 5)) insDue += x.ins; if (!stepDone(e.laborSteps, 2)) labDue += x.labor; });
-  const steps = FILE_STEPS.map(([k, t]) => { const s = op.fileSteps?.[k]; return `<div>${s?.done ? '✅' : '⬜'} ${t} <span class="num text-muted">${esc(s?.date)}</span> ${esc(s?.note)}</div>`; }).join('');
+
+  const doneSteps = FILE_STEPS
+    .map(([k, t]) => ({ k, t, s: op.fileSteps?.[k] }))
+    .filter(({ s }) => s?.done);
+  const stepsHtml = doneSteps.length
+    ? doneSteps.map(({ t, s }) => `<div class="py-1 text-base font-medium">✅ ${esc(t)} <span class="num text-sm text-muted">${fmtDMY(s?.date)}</span> ${s?.note ? `<span class="text-sm text-primary bg-mid/60 px-2 py-0.5 rounded mr-1">ملاحظة: ${esc(s.note)}</span>` : ''}</div>`).join('')
+    : '<div class="text-muted text-sm mt-1">لا توجد خطوات مكتملة بعد.</div>';
+
+  const fileNote = op.fileNote || op.notes || '';
+  const codeRow = (label, val) => `<div class="flex items-center justify-between gap-2 py-1 border-b border-line/40 last:border-0">
+    <span>${label}: <b class="num text-lg">${esc(val || '—')}</b></span>
+    ${val ? `<button type="button" class="btn btn-o !py-0.5 !px-2 text-xs" data-copy="${esc(val)}">نسخ</button>` : ''}
+  </div>`;
+
   return `<a class="btn btn-o mb-3" href="#ops">→ رجوع للعمليات</a>${head(esc(op.name) + ' — ' + esc(op.location))}
   <div class="grid md:grid-cols-2 gap-3 mb-3">
-    <div class="card"><b>أرقام الملفات</b><div>ملف التأمينات: <span class="num">${esc(op.insNo || '—')}</span></div><div>رقم المكتب: <span class="num">${esc(op.officeInsNo || '—')}</span></div><div>رقم العمالة: <span class="num">${esc(op.laborNo || '—')}</span></div><div>سنة الملف: <span class="num">${esc(op.fileYear || '—')}</span></div></div>
-    <div class="card"><b>خطوات الملف</b>${steps}</div></div>
+    <div class="card">
+      <b>أرقام الملفات</b>
+      <div class="mt-1">
+        ${codeRow('ملف التأمينات', op.insNo)}
+        ${codeRow('رقم المكتب', op.officeInsNo)}
+        ${codeRow('رقم العمالة', op.laborNo)}
+        ${codeRow('رقم الطلب', op.requestNo)}
+        <div class="py-1 text-sm text-muted">سنة الملف: <span class="num">${esc(op.fileYear || '—')}</span></div>
+      </div>
+    </div>
+    <div class="card">
+      <b>خطوات الملف (المكتملة فقط)</b>
+      <div class="mt-1">${stepsHtml}</div>
+      ${fileNote ? `<div class="mt-3 bg-mid/60 text-primary px-3 py-2 rounded text-base"><b>ملاحظات فتح الملف:</b> ${esc(fileNote)}</div>` : ''}
+    </div>
+  </div>
+  ${opDocsCard(op)}
   <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-3">
     ${op.showUnpaidInFront ? stat('تأمينات لسه ما اتدفعتش (تقديري)', insDue) + stat('عمالة لسه ما اتدفعتش (تقديري)', labDue) : ''}
     ${op.showPaidInFront ? stat('تأمينات اندفعت', insPaid, 'text-secondary') + stat('عمالة اندفعت', labPaid, 'text-secondary') : ''}</div>
@@ -98,7 +142,7 @@ function stepsCard(title, names, steps) {
     ? doneRows.map(({ n, i, s }) => `
         <div class="flex items-center gap-2 flex-wrap py-1.5 border-b border-line/50 last:border-0 text-base">
           <span>✅ ${i + 1}. ${esc(n)}</span>
-          ${s?.date ? `<span class="num text-xs text-muted bg-low px-2 py-0.5 rounded">${esc(s.date)}</span>` : ''}
+          ${s?.date ? `<span class="num text-xs text-muted bg-low px-2 py-0.5 rounded">${fmtDMY(s.date)}</span>` : ''}
           ${s?.note ? `<span class="text-xs text-primary bg-mid/60 px-2 py-0.5 rounded">ملاحظة: ${esc(s.note)}</span>` : ''}
         </div>
       `).join('')
@@ -110,13 +154,13 @@ function extView(e, op) {
   const x = estimates(e, op, db.rates);
   const code = (t, v) => `<div class="card flex justify-between items-center"><div><div class="text-xs text-muted">${t}</div><div class="num text-lg">${esc(v || '—')}</div></div>${v ? `<button class="btn btn-o" data-copy="${esc(v)}">نسخ</button>` : ''}</div>`;
   return `<a class="btn btn-o mb-3" href="#op/${esc(op.id)}">→ رجوع للمستخلصات</a>${head(esc(op.name) + ' — ' + esc(extLabel(e)))}
-  <div class="card mb-3 text-base">${chip(extractStatus(e))} أضافه: <b>${esc(e.createdByName || '—')}</b> <span class="num text-muted">${esc((e.createdAt || '').slice(0, 10))}</span>
-    <div class="text-muted">الفترة: ${esc(e.startDate || '—')} ← ${esc(e.endDate || '—')} | تاريخ العلم: ${esc(e.knownDate || '—')}</div>
+  <div class="card mb-3 text-base">${chip(extractStatus(e))} أضافه: <b>${esc(e.createdByName || '—')}</b> <span class="num text-muted">${fmtDMY((e.createdAt || '').slice(0, 10))}</span>
+    <div class="text-muted">الفترة: ${fmtDMY(e.startDate)} ← ${fmtDMY(e.endDate)} | تاريخ العلم: ${fmtDMY(e.knownDate)}</div>
     ${e.notes ? `<div class="mt-2 inline-block bg-mid/60 text-primary px-2.5 py-1 rounded text-sm">ملاحظة: ${esc(e.notes)}</div>` : ''}</div>
   <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-3">${stat('قيمة المستخلص', x.excl)}${stat('شامل الضريبة', x.incl)}${stat('التأمينات (تقديري)', x.ins, 'text-primary')}${stat('العمالة (تقديري)', x.labor, 'text-secondary')}
     ${stat('تأمينات اندفعت', e.insPaid)}${stat('عمالة اندفعت', e.laborPaid)}</div>
-  <div class="grid md:grid-cols-2 gap-3 mb-3">${code('رقم المستخلص في التأمينات', e.insCode)}${code('رقم المستخلص في العمالة', e.laborCode)}${stepsCard('التأمينات الاجتماعية', INS_STEPS, e.insSteps)}${stepsCard('العمالة غير المنتظمة', LAB_STEPS, e.laborSteps)}</div>
-  <div class="card mb-3 text-base">شهادات الجهاز: ${e.cert?.done ? `✅ اتقدمت <span class="num">${esc(e.cert.date)}</span> ${e.cert.note ? `<span class="text-xs text-primary bg-mid/60 px-2 py-0.5 rounded mr-1">ملاحظة: ${esc(e.cert.note)}</span>` : ''}` : 'لسه'}</div>
+  <div class="grid md:grid-cols-2 gap-3 mb-3">${code('رقم المستخلص في التأمينات', e.insExtractNo || e.insCode)}${code('رقم المستخلص في العمالة', e.laborCode)}${stepsCard('التأمينات الاجتماعية', INS_STEPS, e.insSteps)}${stepsCard('العمالة غير المنتظمة', LAB_STEPS, e.laborSteps)}</div>
+  <div class="card mb-3 text-base">شهادات الجهاز: ${e.cert?.done ? `✅ اتقدمت <span class="num">${fmtDMY(e.cert.date)}</span> ${e.cert.note ? `<span class="text-xs text-primary bg-mid/60 px-2 py-0.5 rounded mr-1">ملاحظة: ${esc(e.cert.note)}</span>` : ''}` : 'لسه'}</div>
   ${attachmentsDetails(e)}`;
 }
 function accView() {
@@ -125,9 +169,9 @@ function accView() {
   const invoices = db.invoices.filter(i => i.visible && (scope === 'all' || i.items.some(x => x.opId === scope)));
   return head('كشف الحساب والفواتير') + `<div class="flex gap-2 mb-3 flex-wrap"><select id="scope" class="ctl !pl-8"><option value="all">كل العمليات</option>${db.ops.map(o => `<option value="${esc(o.id)}" ${o.id === scope ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select><button class="btn" data-print="statement">🖨 طباعة الكشف</button></div>
   <div class="grid md:grid-cols-3 gap-3 mb-3">${stat('إجمالي اللي خلص (المستحق)', s.due)}${stat('اللي اندفع', s.paid, 'text-secondary')}${stat(s.balance >= 0 ? 'الباقي ليا (لمصطفي)' : 'ليهم (لماجيك)', Math.abs(s.balance), 'text-primary')}</div>
-  <div class="card !p-0 mb-3">${table(['اسم / رقم الفاتورة', 'التاريخ', 'الإجمالي', ''], invoices.map(i => `<tr><td>${esc(i.no)}</td><td class="num">${esc(i.date)}</td><td class="num">${money(i.total)}</td><td><button class="btn btn-o" data-print="${esc(i.id)}">🖨 طباعة</button></td></tr>`), 'لا توجد فواتير ظاهرة.')}</div>
+  <div class="card !p-0 mb-3">${table(['اسم / رقم الفاتورة', 'التاريخ', 'الإجمالي', ''], invoices.map(i => `<tr><td>${esc(i.no)}</td><td class="num">${fmtDMY(i.date)}</td><td class="num">${money(i.total)}</td><td><button class="btn btn-o" data-print="${esc(i.id)}">🖨 طباعة</button></td></tr>`), 'لا توجد فواتير ظاهرة.')}</div>
   <div class="card !p-0 mb-3">${table(['العملية', 'البند', 'المستحق', 'اتدفع منه'], s.items.map(i => `<tr><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${money(i.amount)}</td><td class="num">${money(i.paid)}</td></tr>`), 'لا توجد بنود منتهية بعد.')}</div>
-  <div class="card !p-0">${table(['التاريخ', 'ملاحظة', 'المبلغ'], s.payments.map(p => `<tr><td class="num">${esc(p.date)}</td><td>${esc(p.note)}</td><td class="num">${money(p.amount)}</td></tr>`), 'لا توجد دفعات.')}</div>`;
+  <div class="card !p-0">${table(['التاريخ', 'ملاحظة', 'المبلغ'], s.payments.map(p => `<tr><td class="num">${fmtDMY(p.date)}</td><td>${esc(p.note)}</td><td class="num">${money(p.amount)}</td></tr>`), 'لا توجد دفعات.')}</div>`;
 }
 function render() {
   const [route, id] = location.hash.slice(1).split('/');
