@@ -16,7 +16,7 @@ function form(title, body, onSave) {
   $('[data-close]', f).onclick = () => dlg.close();
   f.onsubmit = async ev => {
     ev.preventDefault(); const b = $('button', f); b.disabled = true; $('.err', f).textContent = '';
-    try { const msg = await onSave(new FormData(f)); if (msg) $('.err', f).textContent = msg; else dlg.close(); }
+    try { const msg = await onSave(new FormData(f), f); if (msg) $('.err', f).textContent = msg; else dlg.close(); }
     catch (e) { $('.err', f).textContent = e.code === 'permission-denied' ? 'مالكش صلاحية للعملية دي.' : (e.message || 'حصل خطأ'); }
     b.disabled = false;
   };
@@ -43,10 +43,30 @@ function stepRow(p, label, s = {}) {
   return `<div class="grid grid-cols-[1fr_auto] sm:grid-cols-[2fr_1fr_2fr] gap-2 items-center bg-low rounded p-2">${K(p + '_done', label, s?.done)}<input class="ctl" type="date" name="${p}_date" value="${esc(s?.date)}"><input class="ctl col-span-2 sm:col-span-1" name="${p}_note" placeholder="ملاحظة" value="${esc(s?.note)}"></div>`;
 }
 const readStep = (d, p) => ({ done: d.has(p + '_done'), date: d.get(p + '_date') || (d.has(p + '_done') ? today() : ''), note: String(d.get(p + '_note') || '').trim() });
-const fileInputs = keys => keys.map(k => `<label class="fld">رفع ${ATTACH[k]} (PDF أو صورة)<input type="file" name="file_${k}" accept="application/pdf,image/*"></label>`).join('');
-async function newAttachments(d) {
+const fileInputs = keys => keys.map(k => `<label class="fld">رفع ${ATTACH[k]} (PDF أو صورة)<input type="file" name="file_${k}" accept="application/pdf,image/*"><span class="up-status text-xs mt-1 block" data-up="${k}"></span></label>`).join('');
+
+function setUploadStatus(formEl, kind, text, state) {
+  const el = formEl?.querySelector(`[data-up="${kind}"]`);
+  if (!el) return;
+  el.textContent = text;
+  el.className = `up-status text-xs mt-1 block ${state === 'ok' ? 'text-success font-semibold' : state === 'err' ? 'text-error font-semibold' : 'text-secondary'}`;
+}
+
+async function newAttachments(d, formEl) {
   const out = [];
-  for (const k of Object.keys(ATTACH)) { const file = d.get('file_' + k); if (file && file.size) out.push({ kind: k, name: file.name, url: await upload(file), by: me.name }); }
+  for (const k of Object.keys(ATTACH)) {
+    const file = d.get('file_' + k);
+    if (!file || !file.size) continue;
+    setUploadStatus(formEl, k, `⏳ جاري رفع: ${file.name}...`, 'loading');
+    try {
+      const url = await upload(file);
+      setUploadStatus(formEl, k, `✅ تم تحميل: ${file.name}`, 'ok');
+      out.push({ kind: k, name: file.name, url, by: me.name });
+    } catch (e) {
+      setUploadStatus(formEl, k, `❌ فشل الرفع: ${e?.message || 'حصل خطأ'}`, 'err');
+      throw e;
+    }
+  }
   return out;
 }
 
@@ -56,12 +76,13 @@ function addExtractForm(op) {
     F('value', 'القيمة', '', 'number', 'required min="0.01" step="0.01"') + S('mode', 'نوع القيمة', [['incl', 'شاملة الضريبة'], ['excl', 'غير شاملة الضريبة']], 'excl') +
     F('startDate', 'بداية الأعمال', '', 'date') + F('endDate', 'نهاية الأعمال', '', 'date') + F('knownDate', 'تاريخ العلم إن المستخلص خلص', '', 'date') + F('notes', 'ملاحظات')) +
     fileInputs(['extract']) + (me.owner ? K('noFee', 'مستخلص قديم / بدون أتعاب', false) : ''),
-  async d => {
+  async (d, formEl) => {
     const n = String(d.get('num')).trim(), type = d.get('type');
     if (db.extracts.some(e => e.opId === op.id && e.type === type && String(e.num).trim() === n)) return 'المستخلص ده متسجل قبل كده بنفس النوع.';
     const value = num(d.get('value'));
+    const attachments = await newAttachments(d, formEl);
     const rec = { id: `${op.id}_${encodeURIComponent(type)}_${encodeURIComponent(n)}`, opId: op.id, num: n, type, valueExclVat: d.get('mode') === 'incl' ? value / (1 + num(db.rates.vat) / 100) : value,
-      startDate: d.get('startDate'), endDate: d.get('endDate'), knownDate: d.get('knownDate'), notes: d.get('notes'), rates: db.rates, attachments: await newAttachments(d), createdBy: me.uid, createdByName: me.name, createdAt: new Date().toISOString() };
+      startDate: d.get('startDate'), endDate: d.get('endDate'), knownDate: d.get('knownDate'), notes: d.get('notes'), rates: db.rates, attachments, createdBy: me.uid, createdByName: me.name, createdAt: new Date().toISOString() };
     if (me.owner) rec.noFee = d.has('noFee');
     await save('extracts', rec); await addLog('إضافة مستخلص', `${op.name} — ${extLabel(rec)} — ${money(rec.valueExclVat)}`);
   });
@@ -78,13 +99,14 @@ function editExtractForm(e) {
     '<b>مسار العمالة (بعد "خلص ومع المهندسة")</b>' + LAB_STEPS.map((t, i) => stepRow('l' + i, `${i + 1}. ${t}`, e.laborSteps?.[i])).join('') + money_('labor', 'حساب العمالة', x.labor) +
     '<b>شهادات الجهاز</b>' + stepRow('cert', 'اتقدمت الشهادات في الجهاز', e.cert) + '<b>المرفقات</b>' +
     (e.attachments || []).map((a, i) => K('del_' + i, `امسح: ${ATTACH[a.kind]} — ${esc(a.name)}`, false)).join('') + fileInputs(Object.keys(ATTACH)),
-  async d => {
+  async (d, formEl) => {
     const insSteps = INS_STEPS.map((_, i) => readStep(d, 'i' + i)), laborSteps = LAB_STEPS.map((_, i) => readStep(d, 'l' + i));
     const skipped = a => a.some((s, i) => s.done && i && !a[i - 1].done);
     if (skipped(insSteps) || skipped(laborSteps)) return 'المراحل لازم تكون بالترتيب.';
     if (laborSteps[0].done && !insSteps[1].done) return 'العمالة ما تبدأش قبل "خلص ومع المهندسة".';
+    const uploaded = await newAttachments(d, formEl);
     const rec = { ...e, valueExclVat: num(d.get('value')), ...(me.owner ? { noFee: d.has('noFee') } : {}), insSteps, laborSteps, cert: readStep(d, 'cert'),
-      attachments: [...(e.attachments || []).filter((_, i) => !d.has('del_' + i)), ...await newAttachments(d)] };
+      attachments: [...(e.attachments || []).filter((_, i) => !d.has('del_' + i)), ...uploaded] };
     for (const k of ['knownDate', 'startDate', 'endDate', 'notes', 'insCode', 'insRequired', 'insPaid', 'insExtra', 'insTarget', 'laborCode', 'laborRequired', 'laborPaid', 'laborExtra', 'laborTarget']) rec[k] = d.get(k) || '';
     await save('extracts', rec); await addLog('تحديث مستخلص', `${op.name} — ${extLabel(rec)} — ${extractStatus(rec).text}`);
   });
