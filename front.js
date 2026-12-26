@@ -16,6 +16,7 @@ function attachmentsDetails(e) {
   const sections = mainKinds.map(([kind, fallbackLabel]) => {
     const label = ATTACH[kind] || fallbackLabel;
     const items = list.filter(a => a.kind === kind);
+    const savedDeg = Number(rotations[kind] || 0);
 
     if (!items.length) {
       return `
@@ -26,7 +27,6 @@ function attachmentsDetails(e) {
       `;
     }
 
-    const savedDeg = Number(rotations[kind] || 0);
     const tabsLinks = items.map((a, i) =>
       `<a class="btn btn-o !py-1 !px-2 text-xs" href="${esc(driveUrl(a))}" target="_blank" rel="noopener">فتح ملف ${items.length > 1 ? i + 1 : ''} ↗</a>`
     ).join('');
@@ -36,7 +36,7 @@ function attachmentsDetails(e) {
       const prevUrl = rawUrl.replace(/\/view.*$/, '/preview');
       const canEmbed = prevUrl.startsWith('https://drive.google.com/');
       return canEmbed
-        ? `<iframe class="w-full h-[82vh] min-h-[680px] border-0 block bg-white" loading="lazy" src="${esc(prevUrl)}"></iframe>`
+        ? `<iframe class="w-full h-[35vh] min-h-[260px] border-0 block bg-white" loading="lazy" src="${esc(prevUrl)}"></iframe>`
         : `<div class="p-4 text-center text-muted text-sm">لا توجد معاينة مباشرة للملف (${esc(a.name || label)}).</div>`;
     }).join('');
 
@@ -53,8 +53,8 @@ function attachmentsDetails(e) {
             </div>
             <div class="flex items-center gap-1 flex-wrap">${tabsLinks}</div>
           </div>
-          <div class="att-stage overflow-auto max-h-[85vh] bg-black/5">
-            <div class="att-stack origin-top transition-transform duration-200" style="transform: scale(1) rotate(${savedDeg}deg);">
+          <div class="att-stage overflow-auto h-[38vh] min-h-[280px] bg-black/5 p-2">
+            <div class="att-doc origin-center transition-transform duration-200 flex flex-col gap-2" style="transform: scale(1) rotate(${savedDeg}deg);">
               ${mergedFrames}
             </div>
           </div>
@@ -126,7 +126,7 @@ function render() {
 view.addEventListener('click', ev => {
   const box = ev.target.closest('.att-viewer');
   if (box && ev.target.closest('[data-att-zoom], [data-att-rot], [data-att-reset]')) {
-    const stack = $('.att-stack', box);
+    const doc = $('.att-doc', box);
     let deg = Number(box.dataset.deg || 0);
     let zoom = Number(box.dataset.zoom || 1);
     if (ev.target.closest('[data-att-rot]')) deg = (deg + 90) % 360;
@@ -135,7 +135,7 @@ view.addEventListener('click', ev => {
     if (ev.target.closest('[data-att-reset]')) { deg = 0; zoom = 1; }
     box.dataset.deg = deg;
     box.dataset.zoom = zoom;
-    if (stack) stack.style.transform = `scale(${zoom}) rotate(${deg}deg)`;
+    if (doc) doc.style.transform = `scale(${zoom}) rotate(${deg}deg)`;
     return;
   }
   const c = ev.target.closest('[data-copy]'); if (c) { navigator.clipboard.writeText(c.dataset.copy).then(() => c.textContent = 'اتنسخ ✓'); return; }
