@@ -1,0 +1,71 @@
+/* الحسابات — نفس الملف بيتنسخ في Apps Script باسم Calc عشان الشيت يطلع بنفس أرقام الموقع */
+var DEFAULT_RATES = { vat: 14, ins: 18.25, labor: 3, laborAdd: 55, round: 5 };
+var INS_STEPS = ['في الجهاز', 'خلص ومع المهندسة', 'معايا', 'اتقدم في التأمينات', 'اتحسب والدفع بان', 'خلص في التأمينات'];
+var LAB_STEPS = ['اتقدم في العمالة غير المنتظمة', 'اتحسب والدفع بان', 'خلص في العمالة'];
+var FILE_STEPS = [['docs', 'الورق معايا'], ['ins', 'اتقدم في التأمينات'], ['labor', 'اتقدم في العمالة'], ['opened', 'الملف اتفتح']];
+
+function num(v) { var n = parseFloat(v); return isFinite(n) ? n : 0; }
+function money(v) { return num(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+function extLabel(e) { var s = String((e && e.num) || '').trim(); return (s.indexOf('مستخلص') >= 0 ? s : 'مستخلص (' + s + ')') + ' — ' + ((e && e.type) || 'جاري'); }
+function isArchived(op, extracts) { return !!op.archived || extracts.some(function (e) { return e.opId === op.id && e.type === 'ختامي'; }); }
+
+function estimates(ext, op, rates) {
+  var r = ext.rates || rates || DEFAULT_RATES;
+  var excl = num(ext.valueExclVat), p = num(op && op.pct) / 100, step = num(r.round) || 1;
+  var labor = excl > 0 ? excl * p * num(r.labor) / 100 + num(r.laborAdd) : 0;
+  return { excl: excl, incl: excl * (1 + num(r.vat) / 100), ins: excl * p * num(r.ins) / 100, labor: Math.ceil(labor / step - 1e-9) * step };
+}
+function opFee(op) {
+  if (!op || op.noFee) return 0;
+  return op.pricingMode === 'combined' ? num(op.priceCombined) : num(op.priceIns) + num(op.priceLabor);
+}
+function fileFee(op) {
+  if (!op || op.noFee || op.hasFileFee === false || !(op.fileSteps && op.fileSteps.opened && op.fileSteps.opened.done)) return 0;
+  return op.pricingMode === 'combined' ? num(op.priceCombined) : num(op.priceIns);
+}
+function stepDone(arr, i) { return !!(arr && arr[i] && arr[i].done); }
+function extractStatus(e) {
+  var ins = stepDone(e.insSteps, 5), lab = stepDone(e.laborSteps, 2);
+  if (ins && lab) return { text: 'خلص تأمينات وعمالة', tone: 'success' };
+  if (ins) return { text: 'خلص تأمينات فقط', tone: 'success' };
+  if (lab) return { text: 'خلص عمالة فقط', tone: 'success' };
+  for (var i = 4; i >= 0; i--) if (stepDone(e.insSteps, i)) return { text: INS_STEPS[i], tone: i ? 'warning' : 'info' };
+  return { text: 'اتضاف — لسه', tone: 'info' };
+}
+/* أتعابك المستحقة على مستخلص */
+function extractFee(e, op, rates) {
+  var noFee = !!(e.noFee || (op && op.noFee));
+  var full = noFee ? 0 : opFee(op);
+  var ins = stepDone(e.insSteps, 5), lab = stepDone(e.laborSteps, 2), sep = op && op.pricingMode !== 'combined';
+  var ready = 0;
+  if (!noFee) {
+    if (ins && lab) ready = full;
+    else if (ins && sep) ready = num(op.priceIns);
+    else if (lab && sep) ready = num(op.priceLabor);
+  }
+  var est = estimates(e, op, rates);
+  if (ins && e.insExtra === 'op_fee') ready -= Math.max(0, num(e.insPaid) - est.ins);
+  if (lab && e.laborExtra === 'op_fee') ready -= Math.max(0, num(e.laborPaid) - est.labor);
+  return { full: full, ready: Math.max(0, ready) };
+}
+/* كشف الحساب لعملية أو للكل (opId = 'all') */
+function statement(db, opId) {
+  var ops = db.ops.filter(function (o) { return opId === 'all' || o.id === opId; });
+  var items = [];
+  ops.forEach(function (op) {
+    var f = fileFee(op);
+    if (f > 0) items.push({ id: 'file:' + op.id, opId: op.id, opName: op.name, label: 'رسوم فتح الملف', amount: f });
+    db.extracts.filter(function (e) { return e.opId === op.id; }).forEach(function (e) {
+      var fee = extractFee(e, op, db.rates);
+      if (fee.ready > 0) items.push({ id: e.id, opId: op.id, opName: op.name, label: extLabel(e), amount: fee.ready });
+    });
+  });
+  var ids = ops.map(function (o) { return o.id; });
+  var payments = db.payments.filter(function (p) { return ids.indexOf(p.opId) >= 0 || (opId === 'all' && p.opId === 'bulk'); });
+  var paidBy = {};
+  db.payments.forEach(function (p) { (p.allocations || []).forEach(function (a) { paidBy[a.itemId] = (paidBy[a.itemId] || 0) + num(a.amount); }); });
+  items.forEach(function (i) { i.paid = paidBy[i.id] || 0; i.remaining = Math.max(0, i.amount - i.paid); });
+  var due = items.reduce(function (s, i) { return s + i.amount; }, 0);
+  var paid = payments.reduce(function (s, p) { return s + num(p.amount); }, 0);
+  return { items: items, payments: payments, due: due, paid: paid, balance: due - paid };
+}

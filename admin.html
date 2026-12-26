@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>الميزانية — الباك</title>
+<link rel="stylesheet" href="tailwind.css">
+<link href="https://fonts.googleapis.com/css2?family=Readex+Pro:wght@600;700&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<script src="config.js"></script>
+<script src="calc.js"></script>
+</head>
+<body class="bg-bg text-ink font-body">
+<div id="demo" class="bg-warning text-on-warning text-center p-2" hidden>وضع تجربة: ادخل باسم owner بأي كلمة سر. البيانات على الجهاز ده بس.</div>
+<div id="login" class="min-h-screen flex items-center justify-center p-4" hidden>
+  <form id="login-form" class="card w-full max-w-sm flex flex-col gap-3">
+    <div class="flex items-center gap-3"><div class="w-9 h-9 rounded bg-primary text-white flex items-center justify-center font-head text-lg">م</div><div><div class="font-head font-semibold text-base">الميزانية</div><div class="text-xs text-muted">لوحة الباك</div></div></div>
+    <label class="fld">اسم المستخدم أو الإيميل<input name="user" required autocomplete="username"></label>
+    <label class="fld">كلمة المرور<input name="pass" type="password" required autocomplete="current-password"></label>
+    <div id="login-err" class="text-error text-xs"></div>
+    <button class="btn">دخول</button>
+    <a class="btn btn-o" href="index.html">→ الرجوع للفرونت</a>
+  </form>
+</div>
+<div id="app" class="min-h-screen flex flex-col md:flex-row" hidden>
+  <aside class="md:w-60 shrink-0 bg-card md:border-l border-b border-line p-4 flex flex-col gap-4">
+    <div class="flex items-center gap-3"><div class="w-9 h-9 rounded bg-primary text-white flex items-center justify-center font-head text-lg">م</div><div><div class="font-head font-semibold text-base">الميزانية</div><div class="text-xs text-muted">لوحة الباك</div></div></div>
+    <a class="btn btn-t" href="index.html">→ الفرونت</a>
+    <nav id="nav" class="flex md:flex-col gap-1 overflow-x-auto"></nav>
+    <div class="md:mt-auto border-t border-line pt-3"><div id="who" class="text-xs mb-2"></div><button id="pw" class="btn btn-o">تغيير كلمة المرور</button> <button id="out" class="btn btn-o">تسجيل الخروج</button></div>
+  </aside>
+  <main id="view" class="flex-1 min-w-0 p-4"></main>
+</div>
+<dialog id="dlg"></dialog>
+<script type="module" src="admin.js"></script>
+</body>
+</html>

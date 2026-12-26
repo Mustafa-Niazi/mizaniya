@@ -1,0 +1,131 @@
+// املا الثلاثة دول
+var PROJECT_ID = 'mizaniya-4ec0f';
+var API_KEY = 'AIzaSyAn-nXkRDfWNtrG7q0e4WuoqMkW0zh5XVc';
+var OWNER_EMAIL = 'mmnnhhee2001@icloud.com';
+
+/* شغّل الدالة دي مرة واحدة: بتعمل الشيت وتحدثه كل 5 دقايق */
+function setup() {
+  ScriptApp.getProjectTriggers().forEach(function (t) { ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger('syncSheet').timeBased().everyMinutes(5).create();
+  syncSheet();
+}
+
+function decode(v) {
+  if ('mapValue' in v) return fields(v.mapValue.fields || {});
+  if ('arrayValue' in v) return (v.arrayValue.values || []).map(decode);
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('nullValue' in v) return null;
+  return v[Object.keys(v)[0]];
+}
+function fields(f) { var o = {}; Object.keys(f).forEach(function (k) { o[k] = decode(f[k]); }); return o; }
+function api(path) {
+  var res = UrlFetchApp.fetch('https://firestore.googleapis.com/v1/projects/' + PROJECT_ID + '/databases/(default)/documents/' + path,
+    { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
+  if (res.getResponseCode() === 404) return null;
+  if (res.getResponseCode() !== 200) throw new Error(res.getContentText());
+  return JSON.parse(res.getContentText());
+}
+function list(col) {
+  var out = [], token = '';
+  do {
+    var page = api(col + '?pageSize=300' + (token ? '&pageToken=' + encodeURIComponent(token) : ''));
+    (page.documents || []).forEach(function (d) { var o = fields(d.fields || {}); o.id = d.name.split("/").pop(); out.push(o); });
+    token = page.nextPageToken || '';
+  } while (token);
+  return out;
+}
+
+function writeTab(ss, name, rows) {
+  var sh = ss.getSheetByName(name) || ss.insertSheet(name);
+  sh.clear(); sh.setRightToLeft(true);
+  var width = Math.max.apply(null, rows.map(function (r) { return r.cells.length; }));
+  var values = rows.map(function (r) {
+    var c = r.cells.map(function (x) { return typeof x === 'string' && /^[=+\-@]/.test(x) ? "'" + x : x; });
+    while (c.length < width) c.push('');
+    return c;
+  });
+  var range = sh.getRange(1, 1, values.length, width);
+  range.setValues(values).setFontSize(11).setVerticalAlignment('middle').setNumberFormat('#,##0.00');
+  rows.forEach(function (r, i) {
+    var row = sh.getRange(i + 1, 1, 1, width);
+    if (r.style === 'title') row.setBackground('#893312').setFontColor('#ffffff').setFontWeight('bold').setFontSize(13);
+    if (r.style === 'head') row.setBackground('#FDEAE4').setFontWeight('bold');
+    if (r.style === 'total') row.setBackground('#DCFCE7').setFontWeight('bold');
+  });
+  sh.autoResizeColumns(1, width);
+  for (var i = 1; i <= width; i++) sh.setColumnWidth(i, Math.max(110, sh.getColumnWidth(i) + 20));
+}
+function R(cells, style) { return { cells: cells, style: style }; }
+
+function syncSheet() {
+  var lock = LockService.getScriptLock(); if (!lock.tryLock(1000)) return;
+  var settings = api('settings/rates');
+  var db = { ops: list('ops'), extracts: list('extracts'), payments: list('payments'), rates: settings ? fields(settings.fields).rates : DEFAULT_RATES };
+  var ss = SpreadsheetApp.getActive();
+  var stamp = 'آخر تحديث: ' + Utilities.formatDate(new Date(), 'Africa/Cairo', 'dd/MM/yyyy HH:mm') + ' — الشيت بيتكتب تلقائي، ما تعدلش فيه';
+
+  var work = [R(['شغلي — المستخلصات'], 'title'), R([stamp])];
+  var mine = [R(['حسابي — أتعابي والدفعات'], 'title'), R([stamp])];
+  var ins = [R(['التأمينات والعمالة لكل عملية'], 'title'), R([stamp])];
+  var sum = [R(['الحساب المجمع'], 'title'), R([stamp]), R(['العملية', 'عدد المستخلصات', 'قيمة المستخلصات', 'تأمينات اندفعت', 'عمالة اندفعت', 'أتعابي المستحقة', 'المدفوع لي', 'الباقي'], 'head')];
+  var T = [0, 0, 0, 0, 0, 0];
+
+  db.ops.forEach(function (op) {
+    var ex = db.extracts.filter(function (e) { return e.opId === op.id; });
+    var st = statement(db, op.id);
+    var value = 0, ip = 0, lp = 0, ie = 0, le = 0;
+    work.push(R([op.name + ' — ' + (op.location || '')], 'title'), R(['المستخلص', 'القيمة بدون ضريبة', 'شامل الضريبة', 'الحالة', 'أضافه', 'تاريخ الإضافة'], 'head'));
+    ins.push(R([op.name + ' — ملف ' + (op.insNo || '—')], 'title'), R(['المستخلص', 'تأمينات (الحسبة)', 'تأمينات اندفعت', 'عمالة (الحسبة)', 'عمالة اندفعت', 'الحالة'], 'head'));
+    ex.forEach(function (e) {
+      var x = estimates(e, op, db.rates);
+      value += x.excl; ip += num(e.insPaid); lp += num(e.laborPaid); ie += x.ins; le += x.labor;
+      work.push(R([extLabel(e), x.excl, x.incl, extractStatus(e).text, e.createdByName || '', String(e.createdAt || '').slice(0, 10)]));
+      ins.push(R([extLabel(e), x.ins, num(e.insPaid), x.labor, num(e.laborPaid), extractStatus(e).text]));
+    });
+    work.push(R(['الإجمالي', value], 'total'), R(['']));
+    ins.push(R(['الإجمالي', ie, ip, le, lp], 'total'), R(['']));
+    mine.push(R([op.name], 'title'), R(['البند', 'المستحق', 'اتدفع', 'الباقي'], 'head'));
+    st.items.forEach(function (i) { mine.push(R([i.label, i.amount, i.paid, i.remaining])); });
+    var own = st.payments.reduce(function (s, p) { return s + num(p.amount); }, 0);
+    mine.push(R(['إجمالي المستحق', st.due], 'total'), R(['']));
+    sum.push(R([op.name, ex.length + '', value, ip, lp, st.due, own, st.due - own]));
+    T[0] += ex.length; T[1] += value; T[2] += ip; T[3] += lp;
+  });
+  var all = statement(db, 'all');
+  var bulk = db.payments.filter(function (p) { return p.opId === 'bulk'; }).reduce(function (s, p) { return s + num(p.amount); }, 0);
+  if (bulk) sum.push(R(['دفعات مجمعة', '', '', '', '', '', bulk, -bulk]));
+  sum.push(R(['الإجمالي', T[0] + '', T[1], T[2], T[3], all.due, all.paid, all.balance], 'total'));
+  mine.push(R(['كل الدفعات'], 'title'), R(['التاريخ', 'العملية', 'ملاحظة', 'المبلغ'], 'head'));
+  all.payments.forEach(function (p) {
+    var op = db.ops.filter(function (o) { return o.id === p.opId; })[0];
+    mine.push(R([p.date, op ? op.name : 'دفعة مجمعة', p.note, num(p.amount)]));
+  });
+  mine.push(R(['المدفوع', all.paid], 'total'), R(['الباقي ليّا', all.balance], 'total'));
+
+  writeTab(ss, 'المجمع', sum);
+  if (sum.length > 3) ss.getSheetByName('المجمع').getRange(4, 2, sum.length - 3, 1).setNumberFormat('0'); writeTab(ss, 'شغلي', work); writeTab(ss, 'حسابي', mine); writeTab(ss, 'التأمينات والعمالة', ins);
+  lock.releaseLock();
+}
+
+/* رفع المرفقات على Google Drive (للمستخدمين المسجلين بس) */
+function doPost(e) {
+  try {
+    var body = JSON.parse(e.postData.contents);
+    var res = UrlFetchApp.fetch('https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=' + API_KEY,
+      { method: 'post', contentType: 'application/json', payload: JSON.stringify({ idToken: body.idToken }), muteHttpExceptions: true });
+    var user = (JSON.parse(res.getContentText()).users || [])[0];
+    if (!user) return json({ error: 'سجل دخول تاني' });
+    if (String(user.email).toLowerCase() !== OWNER_EMAIL.toLowerCase()) {
+      var doc = api('users/' + user.localId);
+      var u = doc && fields(doc.fields);
+      if (!u || u.disabled || !(u.perms.addExtract || u.perms.edit)) return json({ error: 'مالكش صلاحية رفع' });
+    }
+    if (!/^(application\/pdf|image\/(png|jpeg|webp))$/.test(body.mime)) return json({ error: 'PDF أو صورة بس' });
+    var folders = DriveApp.getFoldersByName('مرفقات الميزانية');
+    var folder = folders.hasNext() ? folders.next() : DriveApp.createFolder('مرفقات الميزانية');
+    var file = folder.createFile(Utilities.newBlob(Utilities.base64Decode(body.base64), body.mime, String(body.name)));
+    file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+    return json({ url: 'https://drive.google.com/file/d/' + file.getId() + '/view' });
+  } catch (err) { return json({ error: String(err) }); }
+}
+function json(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
