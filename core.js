@@ -1,182 +1,193 @@
-const C = window.APP_CONFIG || { firebase: {}, ownerEmail: '', ownerName: 'المالك', uploadUrl: '' };
-export const DEMO = !(C.firebase && C.firebase.apiKey);
-export const UPLOAD_URL = C.uploadUrl || '';
-export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
-export const $ = (s, el = document) => el.querySelector(s);
-export const $$ = (s, el = document) => [...el.querySelectorAll(s)];
-export const uid = p => p + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-export const today = () => new Date().toLocaleDateString('en-CA');
-export const dmy = v => {
-  if (!v) return '—';
-  const m = String(v).match(/^(\d{4})-(\d{2})-(\d{2})/);
-  return m ? `${m[3]}/${m[2]}/${m[1]}` : String(v);
+import { init, db, DEMO, me, can, canOp, $,$$, esc, uid, today, dmy, chip, empty, stat, table, head, attachLinks, ATTACH, save, remove, saveRates, addLog, login, logout, changePassword, createUser, upload, fetchFileBase64, printInvoice, printStatement } from './core.js';
+
+const view = $('#view'), dlg = $('#dlg');
+let tab = 'ops', opId = null, scope = 'all';
+let logDay = '', logMonth = '', logYear = '';
+
+const g = () => globalThis;
+const fileStepsList = () => g().FILE_STEPS || [['docs', 'الورق معايا'], ['ins', 'اتقدم في التأمينات'], ['labor', 'اتقدم في العمالة'], ['opened', 'الملف اتفتح']];
+const insStepsList = () => g().INS_STEPS || ['في الجهاز', 'خلص ومع المهندسة', 'معايا', 'اتقدم في التأمينات', 'اتحسب والدفع بان', 'خلص في التأمينات'];
+const labStepsList = () => g().LAB_STEPS || ['اتقدم في العمالة غير المنتظمة', 'اتحسب والدفع بان', 'خلص في العمالة'];
+const safeNum = v => (typeof g().num === 'function' ? g().num(v) : (parseFloat(v) || 0));
+const safeExtLabel = e => (typeof g().extLabel === 'function' ? g().extLabel(e) : `${e?.num || ''} — ${e?.type || 'جاري'}`);
+const safeIsArchived = (op, extracts) => (typeof g().isArchived === 'function' ? g().isArchived(op, extracts) : !!op?.archived);
+const safeEstimates = (ext, op, rates) => (typeof g().estimates === 'function' ? g().estimates(ext, op, rates) : { excl: 0, incl: 0, ins: 0, labor: 0 });
+const safeExtractStatus = e => (typeof g().extractStatus === 'function' ? g().extractStatus(e) : { text: '—', tone: 'info' });
+const safeStatement = (d, s) => (typeof g().statement === 'function' ? g().statement(d, s) : { items: [], payments: [], due: 0, paid: 0, allocated: 0, bulkAllocated: 0, unallocated: 0, balance: 0 });
+const safeMoney = v => (typeof g().money === 'function' ? g().money(v) : Number(v || 0).toFixed(2));
+
+const canViewLog = () => {
+  if (!me) return false;
+  if (me.owner) return true;
+  const lc = db.logConfig || {};
+  return Array.isArray(lc.viewers) && lc.viewers.includes(me.uid);
 };
-export const chip = st => `<span class="chip bg-${st.tone} text-on-${st.tone}">${esc(st.text)}</span>`;
-export const empty = t => `<div class="card text-center text-muted">${t}</div>`;
-export const stat = (label, value, cls = '') => `<div class="card"><div class="text-xs text-muted">${label}</div><div class="num text-xl font-bold ${cls}">${money(value)} <span class="text-sm">ج.م</span></div></div>`;
-export const table = (heads, rows, none = 'لا يوجد بيانات بعد.') => `<div class="overflow-x-auto"><table class="tbl"><thead><tr>${heads.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.length ? rows.join('') : `<tr><td colspan="${heads.length}" class="text-center text-muted">${none}</td></tr>`}</tbody></table></div>`;
-export const driveUrl = a => /^https:\/\//.test(a?.url || '') ? a.url : '#';
-export const ATTACH = { extract: 'المستخلص', ins: 'مخالصة التأمينات', insurance: 'مخالصة التأمينات', labor: 'مخالصة العمالة', doc: 'مستند الملف' };
-export const attachLinks = e => {
-  const atts = (e?.attachments || []).map(a => `<a class="btn btn-o" target="_blank" rel="noopener" href="${esc(driveUrl(a))}">📎 ${ATTACH[a.kind] || 'مرفق'}: ${esc(a.name)}</a>`);
-  const docs = (e?.docFiles || []).map(a => `<a class="btn btn-o" target="_blank" rel="noopener" href="${esc(driveUrl(a))}">📄 ${esc(a.title || a.name)}</a>`);
-  return [...atts, ...docs].join(' ');
-};
+const pendingCount = () => (db.requests || []).filter(r => r.status === 'pending').length;
+const myRequests = () => (db.requests || []).filter(r => r.by === me?.uid).sort((a, b) => (b.at || '').localeCompare(a.at || ''));
 
-/* ---------- البيانات ---------- */
-const defaultRates = () => (typeof DEFAULT_RATES !== 'undefined' ? DEFAULT_RATES : { vat: 14, ins: 18.25, labor: 3, laborAdd: 55, round: 5 });
-export const db = { ops: [], extracts: [], payments: [], invoices: [], requests: [], users: [], log: [], rates: defaultRates(), logConfig: { mode: 'all', viewers: [], users: [] } };
-export let me = null;
-export const can = k => !!me && (me.owner || !!me.perms?.[k]);
-export const canOp = id => !!me && (me.owner || !me.perms?.ops?.length || me.perms.ops.includes(id));
+const TABS = () => [
+  ['ops', 'العمليات والمستخلصات'],
+  ['acc', 'كشف الحساب والفواتير'],
+  ...(canViewLog() ? [['log', 'سجل النشاط']] : []),
+  ...(me?.owner
+    ? [['approvals', `طلبات الاعتماد (${pendingCount()})`], ['users', 'المستخدمين والصلاحيات']]
+    : [['my-reqs', `طلباتي (${myRequests().filter(r => r.status === 'pending').length})`]])
+];
+const btn = (act, text, id = '', cls = 'btn-o') => `<button type="button" class="btn ${cls}" data-act="${act}" data-id="${esc(id)}">${text}</button>`;
+const opById = id => db.ops.find(o => o.id === id);
+const r2 = v => Math.round((safeNum(v) + Number.EPSILON) * 100) / 100;
+const copyBtn = val => val ? `<button type="button" class="btn btn-o !py-0.5 !px-2 text-xs" data-copy="${esc(val)}">نسخ</button>` : '';
 
-let fb, auth, store, onChange = () => {}, onError = m => alert(m);
-const DKEY = 'mizaniya_demo_v1';
-const demoRead = () => { try { return JSON.parse(localStorage.getItem(DKEY)) || {}; } catch { return {}; } };
-function demoApply() {
-  const d = demoRead();
-  for (const k of ['ops','extracts','payments','invoices','requests','users','log']) db[k] = d[k] || [];
-  db.rates = d.rates || defaultRates();
-  db.logConfig = d.logConfig || { mode: 'all', viewers: [], users: [] };
-}
-
-export async function init({ change, needAuth }) {
-  onChange = () => { db.log.sort((a, b) => (b.at || '').localeCompare(a.at || '')); change(); };
-  if (DEMO) {
-    demoApply();
-    try { me = JSON.parse(sessionStorage.getItem(DKEY)); } catch { me = null; }
-    if (me && !me.owner) me = db.users.find(u => u.id === me.uid) ? { ...db.users.find(u => u.id === me.uid), uid: me.uid } : null;
-    addEventListener('storage', () => { demoApply(); onChange(); });
-    onChange(); return;
-  }
-  const V = 'https://www.gstatic.com/firebasejs/10.12.2/';
-  const [app, a, f] = await Promise.all([import(V + 'firebase-app.js'), import(V + 'firebase-auth.js'), import(V + 'firebase-firestore.js')]);
-  fb = { app, a, f }; const inst = app.initializeApp(C.firebase);
-  auth = a.getAuth(inst); store = f.getFirestore(inst);
-  const watch = col => f.onSnapshot(f.collection(store, col),
-    s => { db[col] = s.docs.map(d => ({ ...d.data(), id: d.id })); onChange(); },
-    () => onError('مش قادر أقرأ البيانات من Firebase. راجع القواعد (firestore.rules).'));
-  ['ops','extracts','payments','invoices'].forEach(watch);
-  f.onSnapshot(f.doc(store, 'settings', 'rates'), s => { db.rates = s.data()?.rates || defaultRates(); onChange(); });
-  f.onSnapshot(f.doc(store, 'settings', 'logConfig'), s => { if (s.exists()) { db.logConfig = s.data(); onChange(); } });
-  if (!needAuth) return;
-  let stops = [];
-  a.onAuthStateChanged(auth, async user => {
-    stops.forEach(s => s()); stops = []; me = null;
-    if (user) {
-      if ((user.email || '').toLowerCase() === (C.ownerEmail || '').toLowerCase()) {
-        me = { uid: user.uid, name: C.ownerName, owner: true, perms: {} };
-        stops.push(watch('users'), watch('log'), watch('requests'));
-        const r = f.doc(store, 'settings', 'rates');
-        if (!(await f.getDoc(r)).exists()) await f.setDoc(r, { rates: defaultRates() });
-      } else {
-        const d = await f.getDoc(f.doc(store, 'users', user.uid));
-        if (d.exists() && !d.data().disabled) {
-          me = { ...d.data(), uid: user.uid };
-          stops.push(watch('log'), watch('requests'));
-        } else { onError('الحساب ده مالوش صلاحية دخول.'); await a.signOut(auth); }
-      }
-    }
-    onChange();
+/* ---------- نافذة الإدخال ---------- */
+const F = (name, label, value = '', type = 'text', extra = '') => `<label class="fld">${label}<input name="${name}" type="${type}" value="${esc(value)}" ${extra}></label>`;
+const S = (name, label, options, value) => `<label class="fld">${label}<select name="${name}" class="!pl-8">${options.map(([v, t]) => `<option value="\${esc(v)}" ${v === value ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>`;
+const K = (name, label, on) => `<label class="flex items-center gap-2"><input type="checkbox" name="${name}" ${on ? 'checked' : ''}> ${label}</label>`;
+function form(title, body, onSave, onOpen) {
+  dlg.innerHTML = `<form class="p-5 flex flex-col gap-3 max-w-4xl"><h2 class="font-head text-lg font-semibold">${title}</h2>${body}<div class="err text-error"></div><div class="flex gap-2"><button class="btn">حفظ</button><button type="button" class="btn btn-o" data-close>إلغاء</button></div></form>`;
+  const f = $('form', dlg);$('[data-close]', f).onclick = () => dlg.close();
+  f.addEventListener('click', ev => {
+    const c = ev.target.closest('[data-copy]');
+    if (!c) return;
+    navigator.clipboard?.writeText(c.dataset.copy);
+    c.textContent = 'تم النسخ';
+    setTimeout(() => { c.textContent = 'نسخ'; }, 1200);
   });
+  f.onsubmit = async ev => {
+    ev.preventDefault(); const b = $('button', f); b.disabled = true; $('.err', f).textContent = '';
+    try { const msg = await onSave(new FormData(f), f); if (msg) \$('.err', f).textContent = msg; else dlg.close(); }
+    catch (e) { \$('.err', f).textContent = e.code === 'permission-denied' ? 'مالكش صلاحية للعملية دي.' : (e.message || 'حصل خطأ'); }
+    b.disabled = false;
+  };
+  onOpen?.(f);
+  dlg.showModal();
+}
+const grid = html => `<div class="grid sm:grid-cols-3 gap-2.5">${html}</div>`;
+
+async function submitApproval(type, targetCol, targetId, payload, summary) {
+  const rec = { id: uid('req'), type, targetCol, targetId, payload, summary, status: 'pending', by: me.uid, byName: me.name, at: new Date().toISOString() };
+  await save('requests', rec);
+  await addLog('طلب اعتماد', `${summary} (${me.name})`);
+  alert('تم إرسال التعديل كطلب موافقة للمالك.');
 }
 
-const toEmail = u => u.includes('@') ? u.toLowerCase() : u.trim().toLowerCase() + '@mizaniya.app';
-export async function login(user, pass) {
-  if (DEMO) {
-    const u = db.users.find(x => x.username === user.trim().toLowerCase());
-    if (user === 'owner') me = { uid: 'owner', name: C.ownerName, owner: true, perms: {} };
-    else if (u && u.pass === pass && !u.disabled) me = { ...u, uid: u.id };
-    else throw new Error('bad');
-    sessionStorage.setItem(DKEY, JSON.stringify(me)); onChange(); return;
+function stepRow(p, label, s = {}) {
+  return `<div class="grid grid-cols-[1fr_auto] sm:grid-cols-[2fr_1fr_2fr] gap-2 items-center bg-low rounded p-2">${K(p + '_done', label, s?.done)}<input class="ctl" type="date" name="${p}_date" value="${esc(s?.date)}"><input class="ctl col-span-2 sm:col-span-1" name="${p}_note" placeholder="ملاحظة" value="${esc(s?.note)}"></div>`;
+}
+const readStep = (d, p) => ({ done: d.has(p + '_done'), date: d.get(p + '_date') || (d.has(p + '_done') ? today() : ''), note: String(d.get(p + '_note') || '').trim() });
+const fileInputs = keys => keys.map(k => `<label class="fld">رفع ${ATTACH[k]} (PDF أو صورة)<input type="file" name="file_${k}" data-up-input="${k}" accept="application/pdf,image/*" multiple><span class="up-status text-xs mt-1 block" data-up="${k}"></span></label>`).join('');
+
+function setUploadStatus(formEl, kind, text, state) {
+  const el = formEl?.querySelector(`[data-up="${kind}"]`);
+  if (!el) return;
+  el.textContent = text;
+  el.className = `up-status text-xs mt-1 block ${state === 'ok' ? 'text-success font-semibold' : state === 'err' ? 'text-error font-semibold' : 'text-secondary'}`;
+}
+
+function getDriveFileId(att) {
+  const raw = att?.id || att?.fileId || att?.url || '';
+  const m = String(raw).match(/[-\w]{25,}/);
+  return m ? m[0] : '';
+}
+
+async function fetchExistingPdfBytes(att) {
+  const fileId = getDriveFileId(att);
+  if (!fileId) return null;
+  const data = await fetchFileBase64(fileId);
+  if (!data?.ok || !data.base64) return null;
+  const bin = atob(data.base64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function mergePdfWithExisting(existingList, newFiles, kindLabel) {
+  const incoming = [...newFiles].filter(f => f && f.size);
+  if (!incoming.length) return { file: null, replacedIds: [] };
+  if (!window.PDFLib?.PDFDocument) return { file: incoming[0], replacedIds: [] };
+  const allPdf = incoming.every(f => f.type === 'application/pdf' || /\.pdf\$/i.test(f.name));
+  if (!allPdf) return { file: incoming[0], replacedIds: [] };
+  const merged = await window.PDFLib.PDFDocument.create();
+  const replacedIds = [];
+  for (const oldAtt of existingList) {
+    if (!/pdf/i.test(oldAtt.name || '') && !/pdf/i.test(oldAtt.mime || '')) continue;
+    try {
+      const oldBytes = await fetchExistingPdfBytes(oldAtt);
+      if (!oldBytes) continue;
+      const oldDoc = await window.PDFLib.PDFDocument.load(oldBytes);
+      const pages = await merged.copyPages(oldDoc, oldDoc.getPageIndices());
+      pages.forEach(p => merged.addPage(p));
+      replacedIds.push(oldAtt.url || oldAtt.name);
+    } catch {}
   }
-  await fb.a.signInWithEmailAndPassword(auth, toEmail(user), pass);
-}
-export async function logout() {
-  if (DEMO) { sessionStorage.removeItem(DKEY); me = null; onChange(); return; }
-  await fb.a.signOut(auth);
-}
-export async function changePassword(pass) {
-  if (!DEMO) await fb.a.updatePassword(auth.currentUser, pass);
-}
-export async function createUser({ name, job, username, pass, perms }) {
-  username = username.trim().toLowerCase();
-  if (DEMO) return save('users', { id: uid('u'), name, job, username, pass, perms });
-  const second = fb.app.initializeApp(C.firebase, uid('new'));
-  try {
-    const sa = fb.a.initializeAuth(second, { persistence: fb.a.inMemoryPersistence });
-    const cred = await fb.a.createUserWithEmailAndPassword(sa, toEmail(username), pass);
-    await save('users', { id: cred.user.uid, name, job, username, perms });
-  } finally { await fb.app.deleteApp(second); }
-}
-
-export async function save(col, obj) {
-  const { id, ...data } = obj;
-  if (DEMO) {
-    if (col === 'settings' && id === 'logConfig') {
-      const d = demoRead(); d.logConfig = data; localStorage.setItem(DKEY, JSON.stringify(d)); demoApply(); onChange(); return;
-    }
-    const d = demoRead(); d[col] = (d[col] || []).filter(x => x.id !== id); d[col].push(obj);
-    localStorage.setItem(DKEY, JSON.stringify(d)); demoApply(); onChange(); return;
+  for (const f of incoming) {
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    const doc = await window.PDFLib.PDFDocument.load(bytes);
+    const pages = await merged.copyPages(doc, doc.getPageIndices());
+    pages.forEach(p => merged.addPage(p));
   }
-  if (col === 'settings') {
-    await fb.f.setDoc(fb.f.doc(store, 'settings', id), JSON.parse(JSON.stringify(data)));
-    return;
+  const outBytes = await merged.save();
+  return { file: new File([outBytes], `${kindLabel || 'merged'}.pdf`, { type: 'application/pdf' }), replacedIds };
+}
+
+function bindInstantUploads(formEl, existingAttachments = []) {
+  const staged = [], replacedIds = new Set();
+  let uploading = 0;
+  const saveBtn = \$('button.btn:not(.btn-o)', formEl);
+  const sync = () => { if (!saveBtn) return; saveBtn.disabled = uploading > 0; saveBtn.textContent = uploading > 0 ? 'جاري رفع الملف...' : 'حفظ'; };
+
+  let stagedListEl = formEl.querySelector('[data-staged-list]');
+  if (!stagedListEl) {
+    stagedListEl = document.createElement('div');
+    stagedListEl.setAttribute('data-staged-list', '');
+    stagedListEl.className = 'flex flex-col gap-1.5';
+    const errEl = \$('.err', formEl);
+    formEl.insertBefore(stagedListEl, errEl);
   }
-  await fb.f.setDoc(fb.f.doc(store, col, id), JSON.parse(JSON.stringify(data)));
-}
-export async function remove(col, id) {
-  if (DEMO) { const d = demoRead(); d[col] = (d[col] || []).filter(x => x.id !== id); localStorage.setItem(DKEY, JSON.stringify(d)); demoApply(); onChange(); return; }
-  await fb.f.deleteDoc(fb.f.doc(store, col, id));
-}
-export async function saveRates(rates) {
-  if (DEMO) { const d = demoRead(); d.rates = rates; localStorage.setItem(DKEY, JSON.stringify(d)); demoApply(); onChange(); return; }
-  await fb.f.setDoc(fb.f.doc(store, 'settings', 'rates'), { rates });
-}
-export const addLog = (action, target) => save('log', { id: uid('log'), by: me.uid, byName: me.name, action, target, at: new Date().toISOString() });
 
-export async function upload(file) {
-  if (!UPLOAD_URL || DEMO) throw new Error('رفع المرفقات محتاج إعداد Firebase و Apps Script الأول (README).');
-  if (file.size > 10 * 1024 * 1024) throw new Error('الملف أكبر من 10 ميجا.');
-  const base64 = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1]); r.onerror = no; r.readAsDataURL(file); });
-  const res = await fetch(UPLOAD_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify({ idToken: await auth.currentUser.getIdToken(), name: file.name, mime: file.type, base64 }) });
-  const out = await res.json();
-  if (!out.url) throw new Error(out.error || 'فشل رفع الملف');
-  return out.url;
+  const renderStaged = () => {
+    stagedListEl.innerHTML = staged.length
+      ? `<div class="text-xs font-semibold text-secondary">المرفقات المرفوعة قبل الحفظ:</div>` +
+        staged.map((a, idx) => `<div class="flex items-center justify-between gap-2 bg-low rounded px-2.5 py-1.5 text-xs">
+          <span>📎 <b>${esc(ATTACH[a.kind] || a.kind)}</b>: ${esc(a.name)}</span>
+          <button type="button" class="btn btn-o !py-0.5 !px-2 text-xs text-error" data-rm-staged="${idx}">إزالة</button>
+        </div>`).join('')
+      : '';
+  };
+
+  stagedListEl.addEventListener('click', ev => {
+    const rm = ev.target.closest('[data-rm-staged]');
+    if (!rm) return;
+    const idx = Number(rm.dataset.rmStaged);
+    if (!Number.isNaN(idx)) { staged.splice(idx, 1); renderStaged(); }
+  });
+
+  formEl.addEventListener('change', async ev => {
+    const input = ev.target.closest('input[type="file"][data-up-input]');
+    if (!input || !input.files?.length) return;
+    const kind = input.dataset.upInput, rawFiles = [...input.files], kindLabel = ATTACH[kind] || kind;
+    uploading++; sync();
+    setUploadStatus(formEl, kind, `⏳ جاري دمج/رفع ${rawFiles.length} ملف...`, 'loading');
+    try {
+      const sameKindOld = existingAttachments.filter(a => a.kind === kind || (kind === 'insurance' && a.kind === 'ins'));
+      const { file, replacedIds: rep } = await mergePdfWithExisting(sameKindOld, rawFiles, kindLabel);
+      const url = await upload(file);
+      for (let i = staged.length - 1; i >= 0; i--) if (staged[i].kind === kind) staged.splice(i, 1);
+      rep.forEach(id => replacedIds.add(id));
+      staged.push({ kind, name: file.name, url, by: me.name });
+      renderStaged();
+      setUploadStatus(formEl, kind, `✅ تم رفع: ${file.name}`, 'ok');
+    } catch (e) { setUploadStatus(formEl, kind, `❌ ${e?.message || 'فشل الرفع'}`, 'err'); }
+    finally { uploading = Math.max(0, uploading - 1); sync(); }
+  });
+  return { getStaged: () => staged, getReplacedIds: () => replacedIds, isUploading: () => uploading > 0 };
 }
 
-export async function fetchFileBase64(fileId) {
-  if (!UPLOAD_URL || !fileId || DEMO) return null;
-  const idToken = auth?.currentUser ? await auth.currentUser.getIdToken() : '';
-  const url = `${UPLOAD_URL}?action=fileBase64&id=${encodeURIComponent(fileId)}&idToken=${encodeURIComponent(idToken)}`;
-  const res = await fetch(url);
-  if (!res.ok) return null;
-  return res.json();
-}
+function opForm(op = {}) {
+  const isOwner = !!me.owner;
+  const mode = op.pricingMode || 'separate';
+  const openedInitially = !!op.fileSteps?.opened?.done;
+  const docsList = Array.isArray(op.docFiles) ? op.docFiles : [];
+  const fSteps = fileStepsList();
 
-export function printSheet(title, html) {
-  let area = $('#print-area');
-  if (!area) { area = document.createElement('div'); area.id = 'print-area'; document.body.appendChild(area); }
-  area.innerHTML = `<table class="sheet"><thead><tr><td class="gap"></td></tr></thead><tfoot><tr><td class="gap"></td></tr></tfoot><tbody><tr><td class="body">
-    <div style="display:flex;justify-content:space-between;border-bottom:2px solid #893312;padding-bottom:8px;margin-bottom:12px">
-      <div><div style="font-size:20px;font-weight:700">الميزانية</div><div style="font-size:15px">${esc(title)}</div></div><div>تاريخ الطباعة: ${esc(dmy(today()))}</div></div>${html}</td></tr></tbody></table>`;
-  document.title = 'الميزانية';
-  (document.fonts?.ready || Promise.resolve()).then(() => window.print());
-}
-export function printStatement(scope, scopeName) {
-  const s = statement(db, scope);
-  printSheet('كشف حساب — ' + scopeName,
-    table(['العملية', 'البند', 'المستحق'], s.items.map(i => `<tr><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${money(i.amount)}</td></tr>`)) +
-    '<h3 style="margin:14px 0 6px;font-weight:700">الدفعات</h3>' +
-    table(['التاريخ', 'ملاحظة', 'المبلغ'], s.payments.map(p => `<tr><td>${esc(dmy(p.date))}</td><td>${esc(p.note)}</td><td class="num">${money(p.amount)}</td></tr>`)) +
-    `<div style="margin-top:14px;font-size:14px;font-weight:700">إجمالي المستحق: ${money(s.due)} — المدفوع: ${money(s.paid)} — ${s.balance >= 0 ? 'الباقي' : 'مدفوع بالزيادة'}: ${money(Math.abs(s.balance))} ج.م</div>`);
-}
-export function printInvoice(inv) {
-  printSheet('فاتورة ' + inv.no + ' — ' + dmy(inv.date),
-    table(['م', 'العملية', 'البند', 'المبلغ'], inv.items.map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${money(i.amount)}</td></tr>`)) +
-    `<div style="margin-top:12px;font-size:15px;font-weight:700">الإجمالي: ${money(inv.total)} ج.م</div>${inv.notes ? `<p style="margin-top:8px">${esc(inv.notes)}</p>` : ''}`);
-}
-export function head(title) {
-  return `<div class="flex items-center justify-between gap-2 flex-wrap mb-4"><h1 class="font-head text-xl font-bold">${title}</h1></div>`;
-}
+  const copyBar = op.id ? `<div class="flex flex-wrap gap-3 text-sm bg-low rounded p-2">
+    ${op.insNo ? `<span>تأميني: <b class="text-base">${esc(op.insNo)}</b>${copyBtn(op.insNo)}</span>
