@@ -2,11 +2,22 @@ import { init, db, DEMO, $, $$, esc, chip, empty, stat, table, head, driveUrl, A
 
 let scope = 'all';
 const view = $('#view');
+
+const g = () => globalThis;
 const fmtDMY = v => {
   if (!v) return '—';
   const m = String(v).match(/^(\d{4})-(\d{2})-(\d{2})/);
-  return m ? `${m[3]}/${m[2]}/${m[1]}` : esc(v);
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : String(v);
 };
+const safeExtLabel = e => (typeof g().extLabel === 'function' ? g().extLabel(e) : `${e?.num || ''} — ${e?.type || 'جاري'}`);
+const safeIsArchived = (op, extracts) => (typeof g().isArchived === 'function' ? g().isArchived(op, extracts) : !!op?.archived);
+const safeEstimates = (ext, op, rates) => (typeof g().estimates === 'function' ? g().estimates(ext, op, rates) : { excl: 0, incl: 0, ins: 0, labor: 0 });
+const safeNum = v => (typeof g().num === 'function' ? g().num(v) : (parseFloat(v) || 0));
+const safeStepDone = (arr, i) => (typeof g().stepDone === 'function' ? g().stepDone(arr, i) : !!(arr && arr[i] && arr[i].done));
+const safeExtractStatus = e => (typeof g().extractStatus === 'function' ? g().extractStatus(e) : { text: '—', tone: 'info' });
+const fileStepsList = () => g().FILE_STEPS || [['docs', 'الورق معايا'], ['ins', 'اتقدم في التأمينات'], ['labor', 'اتقدم في العمالة'], ['opened', 'الملف اتفتح']];
+const insStepsList = () => g().INS_STEPS || ['في الجهاز', 'خلص ومع المهندسة', 'معايا', 'اتقدم في التأمينات', 'اتحسب والدفع بان', 'خلص في التأمينات'];
+const labStepsList = () => g().LAB_STEPS || ['اتقدم في العمالة غير المنتظمة', 'اتحسب والدفع بان', 'خلص في العمالة'];
 
 function driveId(url) {
   const m = String(url || '').match(/[-\w]{25,}/);
@@ -23,7 +34,7 @@ function previewUrl(a) {
 /* ---------- مرفقات المستخلص (3 details فقط + بدون دوران/تكبير + ارتفاع 480px) ---------- */
 function attachmentsDetails(e) {
   const list = e.attachments || [];
-  const extTitle = typeof extLabel === 'function' ? extLabel(e) : (e.num || e.id || '');
+  const extTitle = safeExtLabel(e);
   const mainKinds = [
     ['extract', `المستخلص — ${extTitle}`, ['extract']],
     ['insurance', `مخالصة التأمينات — ${extTitle}`, ['insurance', 'ins']],
@@ -85,22 +96,29 @@ function opDocsCard(op) {
 /* ---------- الشاشات ---------- */
 function opCard(op) {
   const list = db.extracts.filter(e => e.opId === op.id);
+  const archived = safeIsArchived(op, db.extracts);
   return `<div class="card flex items-center justify-between gap-3 mb-2">
-    <div><div class="font-head text-base font-semibold">${esc(op.name)} <span class="chip ${isArchived(op, db.extracts) ? 'bg-mid' : 'bg-success text-on-success'}">${isArchived(op, db.extracts) ? 'منتهية' : 'نشطة'}</span></div>
+    <div><div class="font-head text-base font-semibold">${esc(op.name)} <span class="chip ${archived ? 'bg-mid' : 'bg-success text-on-success'}">${archived ? 'منتهية' : 'نشطة'}</span></div>
     <div class="text-muted">📍 ${esc(op.location)} — النسبة: ${esc(op.pct)}% — ${list.length} مستخلص</div></div>
     <a class="btn" href="#op/${esc(op.id)}">تفاصيل ←</a></div>`;
 }
+
 function opView(op) {
   const list = db.extracts.filter(e => e.opId === op.id).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
   let insDue = 0, labDue = 0, insPaid = 0, labPaid = 0;
-  list.forEach(e => { const x = estimates(e, op, db.rates); insPaid += num(e.insPaid); labPaid += num(e.laborPaid);
-    if (!stepDone(e.insSteps, 5)) insDue += x.ins; if (!stepDone(e.laborSteps, 2)) labDue += x.labor; });
+  list.forEach(e => {
+    const x = safeEstimates(e, op, db.rates);
+    insPaid += safeNum(e.insPaid);
+    labPaid += safeNum(e.laborPaid);
+    if (!safeStepDone(e.insSteps, 5)) insDue += x.ins;
+    if (!safeStepDone(e.laborSteps, 2)) labDue += x.labor;
+  });
 
-  const doneSteps = FILE_STEPS
+  const doneSteps = fileStepsList()
     .map(([k, t]) => ({ k, t, s: op.fileSteps?.[k] }))
     .filter(({ s }) => s?.done);
   const stepsHtml = doneSteps.length
-    ? doneSteps.map(({ t, s }) => `<div class="py-1 text-base font-medium">✅ ${esc(t)} <span class="num text-sm text-muted">${fmtDMY(s?.date)}</span> ${s?.note ? `<span class="text-sm text-primary bg-mid/60 px-2 py-0.5 rounded mr-1">ملاحظة: ${esc(s.note)}</span>` : ''}</div>`).join('')
+    ? doneSteps.map(({ t, s }) => `<div class="py-1 text-base font-medium">✅ ${esc(t)} <span class="num text-sm text-muted">${esc(fmtDMY(s?.date))}</span> ${s?.note ? `<span class="text-sm text-primary bg-mid/60 px-2 py-0.5 rounded mr-1">ملاحظة: ${esc(s.note)}</span>` : ''}</div>`).join('')
     : '<div class="text-muted text-sm mt-1">لا توجد خطوات مكتملة بعد.</div>';
 
   const fileNote = op.fileNote || op.notes || '';
@@ -131,8 +149,12 @@ function opView(op) {
   <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-3">
     ${op.showUnpaidInFront ? stat('تأمينات لسه ما اتدفعتش (تقديري)', insDue) + stat('عمالة لسه ما اتدفعتش (تقديري)', labDue) : ''}
     ${op.showPaidInFront ? stat('تأمينات اندفعت', insPaid, 'text-secondary') + stat('عمالة اندفعت', labPaid, 'text-secondary') : ''}</div>
-  <div class="card !p-0">${table(['المستخلص', 'القيمة بدون ضريبة', 'شامل الضريبة', 'الحالة', 'أضافه', ''], list.map(e => { const x = estimates(e, op, db.rates); return `<tr><td>${esc(extLabel(e))}</td><td class="num">${money(x.excl)}</td><td class="num">${money(x.incl)}</td><td>${chip(extractStatus(e))}</td><td><b>${esc(e.createdByName || '—')}</b></td><td><a class="btn btn-o" href="#ext/${esc(e.id)}">تفاصيل</a></td></tr>`; }), 'لا توجد مستخلصات لهذه العملية.')}</div>`;
+  <div class="card !p-0">${table(['المستخلص', 'القيمة بدون ضريبة', 'شامل الضريبة', 'الحالة', 'أضافه', ''], list.map(e => {
+    const x = safeEstimates(e, op, db.rates);
+    return `<tr><td>${esc(safeExtLabel(e))}</td><td class="num">${money(x.excl)}</td><td class="num">${money(x.incl)}</td><td>${chip(safeExtractStatus(e))}</td><td><b>${esc(e.createdByName || '—')}</b></td><td><a class="btn btn-o" href="#ext/${esc(e.id)}">تفاصيل</a></td></tr>`;
+  }), 'لا توجد مستخلصات لهذه العملية.')}</div>`;
 }
+
 function stepsCard(title, names, steps) {
   const doneRows = names
     .map((n, i) => ({ n, i, s: steps?.[i] }))
@@ -142,7 +164,7 @@ function stepsCard(title, names, steps) {
     ? doneRows.map(({ n, i, s }) => `
         <div class="flex items-center gap-2 flex-wrap py-1.5 border-b border-line/50 last:border-0 text-base">
           <span>✅ ${i + 1}. ${esc(n)}</span>
-          ${s?.date ? `<span class="num text-xs text-muted bg-low px-2 py-0.5 rounded">${fmtDMY(s.date)}</span>` : ''}
+          ${s?.date ? `<span class="num text-xs text-muted bg-low px-2 py-0.5 rounded">${esc(fmtDMY(s.date))}</span>` : ''}
           ${s?.note ? `<span class="text-xs text-primary bg-mid/60 px-2 py-0.5 rounded">ملاحظة: ${esc(s.note)}</span>` : ''}
         </div>
       `).join('')
@@ -150,38 +172,43 @@ function stepsCard(title, names, steps) {
 
   return `<div class="card"><b>${title}</b><div class="mt-2">${body}</div></div>`;
 }
+
 function extView(e, op) {
-  const x = estimates(e, op, db.rates);
+  const x = safeEstimates(e, op, db.rates);
   const code = (t, v) => `<div class="card flex justify-between items-center"><div><div class="text-xs text-muted">${t}</div><div class="num text-lg">${esc(v || '—')}</div></div>${v ? `<button class="btn btn-o" data-copy="${esc(v)}">نسخ</button>` : ''}</div>`;
-  return `<a class="btn btn-o mb-3" href="#op/${esc(op.id)}">→ رجوع للمستخلصات</a>${head(esc(op.name) + ' — ' + esc(extLabel(e)))}
-  <div class="card mb-3 text-base">${chip(extractStatus(e))} أضافه: <b>${esc(e.createdByName || '—')}</b> <span class="num text-muted">${fmtDMY((e.createdAt || '').slice(0, 10))}</span>
-    <div class="text-muted">الفترة: ${fmtDMY(e.startDate)} ← ${fmtDMY(e.endDate)} | تاريخ العلم: ${fmtDMY(e.knownDate)}</div>
+  return `<a class="btn btn-o mb-3" href="#op/${esc(op.id)}">→ رجوع للمستخلصات</a>${head(esc(op.name) + ' — ' + esc(safeExtLabel(e)))}
+  <div class="card mb-3 text-base">${chip(safeExtractStatus(e))} أضافه: <b>${esc(e.createdByName || '—')}</b> <span class="num text-muted">${esc(fmtDMY((e.createdAt || '').slice(0, 10)))}</span>
+    <div class="text-muted">الفترة: ${esc(fmtDMY(e.startDate))} ← ${esc(fmtDMY(e.endDate))} | تاريخ العلم: ${esc(fmtDMY(e.knownDate))}</div>
     ${e.notes ? `<div class="mt-2 inline-block bg-mid/60 text-primary px-2.5 py-1 rounded text-sm">ملاحظة: ${esc(e.notes)}</div>` : ''}</div>
   <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-3">${stat('قيمة المستخلص', x.excl)}${stat('شامل الضريبة', x.incl)}${stat('التأمينات (تقديري)', x.ins, 'text-primary')}${stat('العمالة (تقديري)', x.labor, 'text-secondary')}
     ${stat('تأمينات اندفعت', e.insPaid)}${stat('عمالة اندفعت', e.laborPaid)}</div>
-  <div class="grid md:grid-cols-2 gap-3 mb-3">${code('رقم المستخلص في التأمينات', e.insExtractNo || e.insCode)}${code('رقم المستخلص في العمالة', e.laborCode)}${stepsCard('التأمينات الاجتماعية', INS_STEPS, e.insSteps)}${stepsCard('العمالة غير المنتظمة', LAB_STEPS, e.laborSteps)}</div>
-  <div class="card mb-3 text-base">شهادات الجهاز: ${e.cert?.done ? `✅ اتقدمت <span class="num">${fmtDMY(e.cert.date)}</span> ${e.cert.note ? `<span class="text-xs text-primary bg-mid/60 px-2 py-0.5 rounded mr-1">ملاحظة: ${esc(e.cert.note)}</span>` : ''}` : 'لسه'}</div>
+  <div class="grid md:grid-cols-2 gap-3 mb-3">${code('رقم المستخلص في التأمينات', e.insExtractNo || e.insCode)}${code('رقم المستخلص في العمالة', e.laborCode)}${stepsCard('التأمينات الاجتماعية', insStepsList(), e.insSteps)}${stepsCard('العمالة غير المنتظمة', labStepsList(), e.laborSteps)}</div>
+  <div class="card mb-3 text-base">شهادات الجهاز: ${e.cert?.done ? `✅ اتقدمت <span class="num">${esc(fmtDMY(e.cert.date))}</span> ${e.cert.note ? `<span class="text-xs text-primary bg-mid/60 px-2 py-0.5 rounded mr-1">ملاحظة: ${esc(e.cert.note)}</span>` : ''}` : 'لسه'}</div>
   ${attachmentsDetails(e)}`;
 }
+
 function accView() {
   if (scope !== 'all' && !db.ops.some(o => o.id === scope)) scope = 'all';
   const s = statement(db, scope);
   const invoices = db.invoices.filter(i => i.visible && (scope === 'all' || i.items.some(x => x.opId === scope)));
   return head('كشف الحساب والفواتير') + `<div class="flex gap-2 mb-3 flex-wrap"><select id="scope" class="ctl !pl-8"><option value="all">كل العمليات</option>${db.ops.map(o => `<option value="${esc(o.id)}" ${o.id === scope ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select><button class="btn" data-print="statement">🖨 طباعة الكشف</button></div>
   <div class="grid md:grid-cols-3 gap-3 mb-3">${stat('إجمالي اللي خلص (المستحق)', s.due)}${stat('اللي اندفع', s.paid, 'text-secondary')}${stat(s.balance >= 0 ? 'الباقي ليا (لمصطفي)' : 'ليهم (لماجيك)', Math.abs(s.balance), 'text-primary')}</div>
-  <div class="card !p-0 mb-3">${table(['اسم / رقم الفاتورة', 'التاريخ', 'الإجمالي', ''], invoices.map(i => `<tr><td>${esc(i.no)}</td><td class="num">${fmtDMY(i.date)}</td><td class="num">${money(i.total)}</td><td><button class="btn btn-o" data-print="${esc(i.id)}">🖨 طباعة</button></td></tr>`), 'لا توجد فواتير ظاهرة.')}</div>
+  <div class="card !p-0 mb-3">${table(['اسم / رقم الفاتورة', 'التاريخ', 'الإجمالي', ''], invoices.map(i => `<tr><td>${esc(i.no)}</td><td class="num">${esc(fmtDMY(i.date))}</td><td class="num">${money(i.total)}</td><td><button class="btn btn-o" data-print="${esc(i.id)}">🖨 طباعة</button></td></tr>`), 'لا توجد فواتير ظاهرة.')}</div>
   <div class="card !p-0 mb-3">${table(['العملية', 'البند', 'المستحق', 'اتدفع منه'], s.items.map(i => `<tr><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${money(i.amount)}</td><td class="num">${money(i.paid)}</td></tr>`), 'لا توجد بنود منتهية بعد.')}</div>
-  <div class="card !p-0">${table(['التاريخ', 'ملاحظة', 'المبلغ'], s.payments.map(p => `<tr><td class="num">${fmtDMY(p.date)}</td><td>${esc(p.note)}</td><td class="num">${money(p.amount)}</td></tr>`), 'لا توجد دفعات.')}</div>`;
+  <div class="card !p-0">${table(['التاريخ', 'ملاحظة', 'المبلغ'], s.payments.map(p => `<tr><td class="num">${esc(fmtDMY(p.date))}</td><td>${esc(p.note)}</td><td class="num">${money(p.amount)}</td></tr>`), 'لا توجد دفعات.')}</div>`;
 }
+
 function render() {
   const [route, id] = location.hash.slice(1).split('/');
   $$('[data-tab]').forEach(a => a.classList.toggle('on', a.dataset.tab === (route === 'acc' ? 'acc' : 'ops')));
   if (route === 'acc') { view.innerHTML = accView(); return; }
   if (route === 'ext') { const e = db.extracts.find(x => x.id === id); const op = e && db.ops.find(o => o.id === e.opId); if (op) { view.innerHTML = extView(e, op); return; } }
   if (route === 'op') { const op = db.ops.find(o => o.id === id); if (op) { view.innerHTML = opView(op); return; } }
-  const active = db.ops.filter(o => !isArchived(o, db.extracts)), old = db.ops.filter(o => isArchived(o, db.extracts));
+  const active = db.ops.filter(o => !safeIsArchived(o, db.extracts));
+  const old = db.ops.filter(o => safeIsArchived(o, db.extracts));
   view.innerHTML = head('العمليات') + (active.map(opCard).join('') || empty('لا توجد عمليات نشطة.')) + (old.length ? `<h2 class="font-head font-semibold my-3">العمليات المنتهية</h2>` + old.map(opCard).join('') : '');
 }
+
 view.addEventListener('click', ev => {
   const box = ev.target.closest('.att-viewer');
   if (box) {
@@ -198,11 +225,22 @@ view.addEventListener('click', ev => {
       return;
     }
   }
-  const c = ev.target.closest('[data-copy]'); if (c) { navigator.clipboard.writeText(c.dataset.copy).then(() => c.textContent = 'اتنسخ ✓'); return; }
-  const p = ev.target.closest('[data-print]'); if (!p) return;
-  if (p.dataset.print === 'statement') printStatement(scope, scope === 'all' ? 'كل العمليات' : db.ops.find(o => o.id === scope).name);
-  else printInvoice(db.invoices.find(i => i.id === p.dataset.print));
+  const c = ev.target.closest('[data-copy]');
+  if (c) {
+    navigator.clipboard?.writeText(c.dataset.copy).then(() => { c.textContent = 'اتنسخ ✓'; });
+    return;
+  }
+  const p = ev.target.closest('[data-print]');
+  if (!p) return;
+  if (p.dataset.print === 'statement') {
+    const opName = scope === 'all' ? 'كل العمليات' : (db.ops.find(o => o.id === scope)?.name || 'كشف حساب');
+    printStatement(scope, opName);
+  } else {
+    const inv = db.invoices.find(i => i.id === p.dataset.print);
+    if (inv) printInvoice(inv);
+  }
 });
+
 view.addEventListener('change', ev => { if (ev.target.id === 'scope') { scope = ev.target.value; render(); } });
 addEventListener('hashchange', () => { render(); scrollTo(0, 0); });
 $('#demo').hidden = !DEMO;
