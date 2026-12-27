@@ -1,54 +1,54 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    function signedIn() {
-      return request.auth != null;
-    }
-    function isOwner() {
-      return signedIn() &&
-        request.auth.token.email != null &&
-        request.auth.token.email == 'mmnnhhee2001@gmail.com';
-    }
-    function userDoc() {
-      return get(/databases/$(database)/documents/users/$(request.auth.uid));
-    }
-    function staff() {
-      return signedIn() &&
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        userDoc().data.disabled != true;
-    }
+    function signedIn() { return request.auth != null; }
+    function isOwner() { return signedIn() && request.auth.token.email == 'mmnnhhee2001@gmail.com'; }
+    function userDoc() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function staff() { return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)) && userDoc().get('disabled', false) != true; }
+    function may(p) { return staff() && userDoc().perms.get(p, false) == true; }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
 
     match /ops/{id} {
       allow read: if true;
-      allow write: if isOwner() || staff();
+      allow create, delete: if isOwner();
+      allow update: if isOwner() || ((may('manage') || may('edit'))
+        && !changed().hasAny(['pct','priceIns','priceLabor','priceCombined','pricingMode','hasFileFee','createdBy']));
     }
     match /extracts/{id} {
       allow read: if true;
-      allow write: if isOwner() || staff();
+      allow create, delete: if isOwner();
+      allow update: if isOwner() || (may('edit')
+        && !changed().hasAny(['opId','createdBy','createdByName','createdAt','rates','noFee','myIns','feeIns','myLab','feeLab']));
     }
-    match /settings/{id} {
-      allow read: if true;
-      allow write: if isOwner();
-    }
-    match /invoices/{id} {
-      allow read: if true;
-      allow write: if isOwner() || staff();
-    }
-    match /payments/{id} {
-      allow read, write: if isOwner() || staff();
-    }
+    match /settings/{id} { allow read: if true; allow write: if isOwner(); }
+    match /invoices/{id} { allow read: if true; allow write: if isOwner() || may('manage'); }
+    match /payments/{id} { allow read: if isOwner() || staff(); allow write: if isOwner() || may('manage'); }
     match /requests/{id} {
       allow read: if isOwner() || (staff() && resource.data.by == request.auth.uid);
-      allow create: if isOwner() || staff();
+      allow create: if isOwner() || (staff() && request.resource.data.by == request.auth.uid
+        && request.resource.data.byName == userDoc().name && request.resource.data.status == 'pending'
+        && ((request.resource.data.type == 'add_extract' && may('addExtract'))
+          || (request.resource.data.type == 'add_op' && may('addOp'))
+          || (request.resource.data.type == 'edit_extract' && may('edit'))
+          || (request.resource.data.type == 'edit_op' && (may('edit') || may('manage')))));
       allow update, delete: if isOwner();
     }
     match /users/{uid} {
       allow read: if isOwner() || (signedIn() && request.auth.uid == uid);
-      allow write: if isOwner();
+      allow create, delete: if isOwner();
+      allow update: if isOwner() || (staff() && request.auth.uid == uid
+        && changed().hasOnly(['username','email']) && request.resource.data.email == request.auth.token.email);
+    }
+    match /logins/{name} {
+      allow get: if true;
+      allow list, delete: if isOwner();
+      allow create: if isOwner() || (staff() && request.resource.data.uid == request.auth.uid && request.resource.data.email == request.auth.token.email);
+      allow update: if isOwner() || (staff() && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == request.auth.uid && request.resource.data.email == request.auth.token.email);
     }
     match /log/{id} {
       allow read: if isOwner() || staff();
-      allow create: if isOwner() || staff();
+      allow create: if isOwner() || (staff() && request.resource.data.by == request.auth.uid);
       allow update, delete: if isOwner();
     }
   }

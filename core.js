@@ -32,7 +32,12 @@ export let me = null;
 export const can = k => !!me && (me.owner || !!me.perms?.[k]);
 export const canOp = id => !!me && (me.owner || !me.perms?.ops?.length || me.perms.ops.includes(id));
 
-let fb, auth, store, onChange = () => {}, onError = m => alert(m);
+let fb, auth, store, onChange = () => {}, onError = (m, e) => {
+  const box = document.querySelector('#err');
+  document.querySelector('#boot')?.remove();
+  if (!box) return alert(m);
+  box.hidden = false; box.textContent = m + (e?.code ? ' — (' + e.code + ')' : '');
+};
 const DKEY = 'mizaniya_demo_v1';
 const SKEY = 'mizaniya_demo_me_v1';
 const demoRead = () => { try { return JSON.parse(localStorage.getItem(DKEY)) || {}; } catch { return {}; } };
@@ -44,7 +49,7 @@ function demoApply() {
 }
 
 export async function init({ change, needAuth } = {}) {
-  onChange = () => { db.log.sort((a, b) => (b.at || '').localeCompare(a.at || '')); change?.(); };
+  onChange = () => { db.log.sort((a, b) => (b.at || '').localeCompare(a.at || '')); $('#boot')?.remove(); change?.(); };
   if (DEMO) {
     demoApply();
     try { me = JSON.parse(sessionStorage.getItem(SKEY)); } catch { me = null; }
@@ -57,7 +62,9 @@ export async function init({ change, needAuth } = {}) {
     return;
   }
   const V = 'https://www.gstatic.com/firebasejs/10.12.2/';
-  const [app, a, f] = await Promise.all([import(V + 'firebase-app.js'), import(V + 'firebase-auth.js'), import(V + 'firebase-firestore.js')]);
+  let app, a, f;
+  try { [app, a, f] = await Promise.all([import(V + 'firebase-app.js'), import(V + 'firebase-auth.js'), import(V + 'firebase-firestore.js')]); }
+  catch (e) { return onError('مش قادر أحمل Firebase. راجع النت.', e); }
   fb = { app, a, f };
   const inst = app.initializeApp(C.firebase);
   auth = a.getAuth(inst);
@@ -100,10 +107,12 @@ export async function init({ change, needAuth } = {}) {
     stops = [];
     me = null;
     db.requests = [];
+    try {
     if (user) {
       if (user.email?.toLowerCase() === String(C.ownerEmail || '').toLowerCase()) {
         me = { uid: user.uid, name: C.ownerName || 'المالك', owner: true, perms: {} };
         stops.push(watch('payments'), watch('invoices'), watch('requests'), watch('users'), watch('log'));
+        stops.push(syncLogins());
         const r = f.doc(store, 'settings', 'rates');
         if (!(await f.getDoc(r)).exists()) await f.setDoc(r, { rates: getRates() });
       } else {
@@ -117,11 +126,21 @@ export async function init({ change, needAuth } = {}) {
         }
       }
     }
+    } catch (e) { onError('دخلت، بس مش قادر أوصل لقاعدة البيانات. راجع القواعد (Publish).', e); }
     onChange();
   });
 }
 
 const toEmail = u => u.includes('@') ? u.trim().toLowerCase() : u.trim().toLowerCase() + '@mizaniya.app';
+const emailOf = u => u.email || toEmail(u.username);
+/* المالك: يعمل سجل اسم دخول لأي حساب قديم مالوش سجل */
+function syncLogins() {
+  return fb.f.onSnapshot(fb.f.collection(store, 'users'), s => s.docs.forEach(async d => {
+    const u = d.data(); if (!u.username) return;
+    const ref = fb.f.doc(store, 'logins', u.username);
+    try { if (!(await fb.f.getDoc(ref)).exists()) await fb.f.setDoc(ref, { uid: d.id, email: emailOf(u) }); } catch {}
+  }), () => {});
+}
 export async function login(user, pass) {
   if (DEMO) {
     const clean = user.trim().toLowerCase();
@@ -133,23 +152,62 @@ export async function login(user, pass) {
     onChange();
     return;
   }
-  await fb.a.signInWithEmailAndPassword(auth, toEmail(user), pass);
+  let email = toEmail(user);
+  if (!user.includes('@')) {
+    let d = null;
+    try { d = await fb.f.getDoc(fb.f.doc(store, 'logins', user.trim().toLowerCase())); } catch {}
+    if (d?.exists()) { if (d.data().off) throw new Error('bad'); email = d.data().email; }
+  }
+  await fb.a.signInWithEmailAndPassword(auth, email, pass);
+}
+export const validUsername = n => /^[a-z0-9._]{3,}$/.test(n);
+/* تغيير اسم الدخول: المستخدم لنفسه، أو المالك لأي حد */
+export async function changeUsername(u, newName) {
+  newName = newName.trim().toLowerCase();
+  if (!validUsername(newName)) throw new Error('اسم الدخول: حروف إنجليزي أو أرقام، 3 على الأقل.');
+  if (newName === u.username) return;
+  if (db.users.some(x => x.id !== u.id && x.username === newName)) throw new Error('الاسم ده مستخدم.');
+  if (DEMO) { await save('users', { ...u, username: newName }); if (me.uid === u.id) { me.username = newName; sessionStorage.setItem(SKEY, JSON.stringify(me)); } return; }
+  const f = fb.f, email = me.uid === u.id ? auth.currentUser.email : emailOf(u), batch = f.writeBatch(store);
+  batch.set(f.doc(store, 'logins', newName), { uid: u.id, email });
+  if (u.username) batch.set(f.doc(store, 'logins', u.username), { uid: u.id, email, off: true });
+  batch.update(f.doc(store, 'users', u.id), { username: newName, email });
+  try { await batch.commit(); } catch (e) { throw new Error(e.code === 'permission-denied' ? 'الاسم ده مستخدم أو مالكش صلاحية.' : e.message); }
+  if (me.uid === u.id) me.username = newName;
+}
+/* المالك يعمل كلمة سر جديدة لأي حساب (عن طريق Apps Script) */
+export async function setUserPassword(u, pass) {
+  if (DEMO) return save('users', { ...u, pass });
+  if (!C.uploadUrl) throw new Error('محتاج رابط Apps Script.');
+  const res = await fetch(C.uploadUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ action: 'setPassword', idToken: await auth.currentUser.getIdToken(), uid: u.id, password: pass }) });
+  const out = await res.json();
+  if (!out.ok) throw new Error(out.error || 'ما اتغيرتش. تأكد إنك عملت Deploy لنسخة جديدة في Apps Script.');
 }
 export async function logout() {
   if (DEMO) { sessionStorage.removeItem(SKEY); me = null; onChange(); return; }
   await fb.a.signOut(auth);
 }
-export async function changePassword(pass) {
-  if (!DEMO && auth?.currentUser) await fb.a.updatePassword(auth.currentUser, pass);
+export async function changePassword(pass, oldPass) {
+  if (DEMO) {
+    if (!me.owner) { const u = db.users.find(x => x.id === me.uid); if (u.pass !== oldPass) throw new Error('كلمة السر الحالية غلط.'); await save('users', { ...u, pass }); }
+    return;
+  }
+  try { await fb.a.reauthenticateWithCredential(auth.currentUser, fb.a.EmailAuthProvider.credential(auth.currentUser.email, oldPass)); }
+  catch { throw new Error('كلمة السر الحالية غلط.'); }
+  await fb.a.updatePassword(auth.currentUser, pass);
 }
 export async function createUser({ name, job, username, pass, perms }) {
   username = username.trim().toLowerCase();
+  if (!validUsername(username)) throw new Error('اسم الدخول: حروف إنجليزي أو أرقام، 3 على الأقل.');
+  if (db.users.some(x => x.username === username)) throw new Error('الاسم ده مستخدم.');
   if (DEMO) return save('users', { id: uid('u'), name, job, username, pass, perms });
   const second = fb.app.initializeApp(C.firebase, uid('new'));
   try {
     const sa = fb.a.initializeAuth(second, { persistence: fb.a.inMemoryPersistence });
     const cred = await fb.a.createUserWithEmailAndPassword(sa, toEmail(username), pass);
-    await save('users', { id: cred.user.uid, name, job, username, perms });
+    await save('users', { id: cred.user.uid, name, job, username, email: toEmail(username), perms, disabled: false });
+    await fb.f.setDoc(fb.f.doc(store, 'logins', username), { uid: cred.user.uid, email: toEmail(username) });
   } finally {
     await fb.app.deleteApp(second);
   }
@@ -253,3 +311,12 @@ export function printInvoice(inv) {
 export function head(title) {
   return `<div class="flex items-center justify-between gap-2 flex-wrap mb-4"><h1 class="font-head text-xl font-bold">${title}</h1></div>`;
 }
+
+/* على الموبايل الجدول بيتحول كروت: كل خانة محتاجة اسم عمودها */
+function labelTables() {
+  $$('table.tbl').forEach(t => {
+    const heads = $$('thead th', t).map(h => h.textContent.trim());
+    $$('tbody tr', t).forEach(r => [...r.children].forEach((td, i) => { if (!td.dataset.label) td.dataset.label = heads[i] || ''; }));
+  });
+}
+new MutationObserver(labelTables).observe(document.body, { childList: true, subtree: true });

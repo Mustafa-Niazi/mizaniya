@@ -37,3 +37,10 @@ Repository جديد ← ارفع كل الملفات (ما عدا فولدر app
 ## مهم
 - أي حد معاه اللينك يقدر يشوف العمليات والحسابات والمرفقات. الفاتورة "المخفية" مخفية من الشاشة بس.
 - ما ترفعش ملفات الموقع القديم على GitHub: فيها إيصالات حقيقية.
+
+## تحديث النسخة دي
+1. GitHub: ارفع كل الملفات مكان القديمة (ومنها مجلد apps-script).
+2. Firebase > Firestore > Rules: الصق firestore.rules واضغط Publish.
+3. Apps Script: الصق Code.gs و Calc.gs و appsscript.json، شغّل setup ووافق على الصلاحيات.
+4. Apps Script: Deploy > Manage deployments > القلم > Version: New version > Deploy (الرابط بيفضل زي ما هو).
+5. ادخل الباك بحساب المالك مرة، قبل ما أي موظف يغير اسمه.
