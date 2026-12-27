@@ -20,7 +20,7 @@ function decode(v) {
 function fields(f) { var o = {}; Object.keys(f).forEach(function (k) { o[k] = decode(f[k]); }); return o; }
 function api(path) {
   var res = UrlFetchApp.fetch('https://firestore.googleapis.com/v1/projects/' + PROJECT_ID + '/databases/(default)/documents/' + path,
-    { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
+    { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken(), 'x-goog-user-project': PROJECT_ID }, muteHttpExceptions: true });
   if (res.getResponseCode() === 404) return null;
   if (res.getResponseCode() !== 200) throw new Error(res.getContentText());
   return JSON.parse(res.getContentText());
@@ -75,12 +75,15 @@ function syncSheet() {
     var st = statement(db, op.id);
     var value = 0, ip = 0, lp = 0, ie = 0, le = 0;
     work.push(R([op.name + ' — ' + (op.location || '')], 'title'), R(['المستخلص', 'القيمة بدون ضريبة', 'شامل الضريبة', 'الحالة', 'أضافه', 'تاريخ الإضافة'], 'head'));
-    ins.push(R([op.name + ' — ملف ' + (op.insNo || '—')], 'title'), R(['المستخلص', 'تأمينات (الحسبة)', 'تأمينات اندفعت', 'عمالة (الحسبة)', 'عمالة اندفعت', 'الحالة'], 'head'));
+    ins.push(R([op.name + ' — ملف ' + (op.insNo || '—')], 'title'), R(['المستخلص', 'تأمينات (الحسبة)', 'تأمينات اندفعت', 'عمالة (الحسبة)', 'عمالة اندفعت', 'الحالة', 'زيادة وتسوية التأمينات', 'زيادة وتسوية العمالة'], 'head'));
+    var si = {}, sl = {};
+    settlement(op, db.extracts, db.rates, 'ins').forEach(function (r) { si[r.id] = excessText(r); });
+    settlement(op, db.extracts, db.rates, 'labor').forEach(function (r) { sl[r.id] = excessText(r); });
     ex.forEach(function (e) {
       var x = estimates(e, op, db.rates);
       value += x.excl; ip += num(e.insPaid); lp += num(e.laborPaid); ie += x.ins; le += x.labor;
       work.push(R([extLabel(e), x.excl, x.incl, extractStatus(e).text, e.createdByName || '', String(e.createdAt || '').slice(0, 10)]));
-      ins.push(R([extLabel(e), x.ins, num(e.insPaid), x.labor, num(e.laborPaid), extractStatus(e).text]));
+      ins.push(R([extLabel(e), x.ins, num(e.insPaid), x.labor, num(e.laborPaid), extractStatus(e).text, si[e.id] || '', sl[e.id] || '']));
     });
     work.push(R(['الإجمالي', value], 'total'), R(['']));
     ins.push(R(['الإجمالي', ie, ip, le, lp], 'total'), R(['']));
@@ -92,8 +95,8 @@ function syncSheet() {
     T[0] += ex.length; T[1] += value; T[2] += ip; T[3] += lp;
   });
   var all = statement(db, 'all');
-  var bulk = db.payments.filter(function (p) { return p.opId === 'bulk'; }).reduce(function (s, p) { return s + num(p.amount); }, 0);
-  if (bulk) sum.push(R(['دفعات مجمعة', '', '', '', '', '', bulk, -bulk]));
+  var bulk = db.payments.filter(function (p) { return p.opId === 'bulk'; }).reduce(function (s, p) { return s + num(p.amount); }, 0) - all.bulkAllocated;
+  if (bulk > 0.009) sum.push(R(['دفعات مجمعة', '', '', '', '', '', bulk, -bulk]));
   sum.push(R(['الإجمالي', T[0] + '', T[1], T[2], T[3], all.due, all.paid, all.balance], 'total'));
   mine.push(R(['كل الدفعات'], 'title'), R(['التاريخ', 'العملية', 'ملاحظة', 'المبلغ'], 'head'));
   all.payments.forEach(function (p) {
@@ -111,14 +114,13 @@ function syncSheet() {
 function doPost(e) {
   try {
     var body = JSON.parse(e.postData.contents);
-    var res = UrlFetchApp.fetch('https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=' + API_KEY,
-      { method: 'post', contentType: 'application/json', payload: JSON.stringify({ idToken: body.idToken }), muteHttpExceptions: true });
-    var user = (JSON.parse(res.getContentText()).users || [])[0];
+    var user = whoIs(body.idToken);
     if (!user) return json({ error: 'سجل دخول تاني' });
+    if (body.action === 'setPassword') return setPassword(user, body);
     if (String(user.email).toLowerCase() !== OWNER_EMAIL.toLowerCase()) {
       var doc = api('users/' + user.localId);
       var u = doc && fields(doc.fields);
-      if (!u || u.disabled || !(u.perms.addExtract || u.perms.edit)) return json({ error: 'مالكش صلاحية رفع' });
+      if (!u || u.disabled || !(u.perms.addExtract || u.perms.addOp || u.perms.edit)) return json({ error: 'مالكش صلاحية رفع' });
     }
     if (!/^(application\/pdf|image\/(png|jpeg|webp))$/.test(body.mime)) return json({ error: 'PDF أو صورة بس' });
     var folders = DriveApp.getFoldersByName('مرفقات الميزانية');
@@ -129,3 +131,37 @@ function doPost(e) {
   } catch (err) { return json({ error: String(err) }); }
 }
 function json(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
+
+function whoIs(idToken) {
+  if (!idToken) return null;
+  var res = UrlFetchApp.fetch('https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=' + API_KEY,
+    { method: 'post', contentType: 'application/json', payload: JSON.stringify({ idToken: idToken }), muteHttpExceptions: true });
+  return (JSON.parse(res.getContentText()).users || [])[0] || null;
+}
+function isOwnerUser(user) { return String(user.email).toLowerCase() === OWNER_EMAIL.toLowerCase(); }
+
+/* المالك بس: كلمة سر جديدة لأي موظف */
+function setPassword(user, body) {
+  if (!isOwnerUser(user)) return json({ error: 'للمالك بس' });
+  if (String(body.password || '').length < 6) return json({ error: 'كلمة السر 6 حروف على الأقل' });
+  if (!api('users/' + encodeURIComponent(body.uid))) return json({ error: 'الحساب مش موجود' });
+  var res = UrlFetchApp.fetch('https://identitytoolkit.googleapis.com/v1/projects/' + PROJECT_ID + '/accounts:update', {
+    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken(), 'x-goog-user-project': PROJECT_ID },
+    payload: JSON.stringify({ localId: body.uid, password: body.password }) });
+  return res.getResponseCode() === 200 ? json({ ok: true }) : json({ error: res.getContentText().slice(0, 200) });
+}
+
+/* قراية مرفق قديم (لدمج ملفات PDF) */
+function doGet(e) {
+  try {
+    var p = e.parameter || {};
+    var user = p.action === 'file' && whoIs(p.idToken);
+    if (!user) return json({ ok: false });
+    if (!isOwnerUser(user) && !api('users/' + user.localId)) return json({ ok: false });
+    var file = DriveApp.getFileById(p.id), parents = file.getParents(), inside = false;
+    while (parents.hasNext()) if (parents.next().getName() === 'مرفقات الميزانية') inside = true;
+    if (!inside) return json({ ok: false });
+    return json({ ok: true, base64: Utilities.base64Encode(file.getBlob().getBytes()) });
+  } catch (err) { return json({ ok: false, error: String(err) }); }
+}
