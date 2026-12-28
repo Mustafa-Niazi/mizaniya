@@ -4,5 +4,5 @@ window.APP_CONFIG = {
   firebase: { apiKey: "AIzaSyAn-nXkRDfWNtrG7q0e4WuoqMkW0zh5XVc", authDomain: "mizaniya-4ec0f.firebaseapp.com", projectId: "mizaniya-4ec0f", appId: "1:359337502425:web:64202becafb8cb07f000c8" },
   ownerEmail: "mmnnhhee2001@gmail.com",   // إيميل المالك (نفس اللي هتكتبه في firestore.rules)
   ownerName: "المالك",
-  uploadUrl: "https://script.google.com/macros/s/AKfycbydz-aQHc5mHzrQd6Ev4AC8k_iuwzTJqFEAeXQEwOSFaScFNNdqBu4UCogKuiGoVRlm/exec",    // رابط Apps Script (Web app) لرفع المرفقات
+  uploadUrl: "https://script.google.com/macros/s/AKfycbwRCuOnZr59d1qpFHopYCkrHBg9NCnWySGffH8fHlEtcg_PboMku-Pvlx2YeQrS_ECN/exec",    // رابط Apps Script (Web app) لرفع المرفقات
 };
