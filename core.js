@@ -23,7 +23,8 @@ const fmtMoney = v => (typeof globalThis.money === 'function'
 export const stat = (label, value, cls = '') => `<div class="card"><div class="text-xs text-muted">${label}</div><div class="num text-xl font-bold ${cls}">${fmtMoney(value)} <span class="text-sm">ج.م</span></div></div>`;
 export const table = (heads, rows, none = 'لا يوجد بيانات بعد.') => `<div class="overflow-x-auto"><table class="tbl"><thead><tr>${heads.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.length ? rows.join('') : `<tr><td colspan="${heads.length}" class="text-center text-muted">${none}</td></tr>`}</tbody></table></div>`;
 export const driveUrl = a => /^https:\/\//.test(a?.url || '') ? a.url : '#';
-export const ATTACH = { extract: 'المستخلص', ins: 'مخالصة التأمينات', insurance: 'مخالصة التأمينات', labor: 'مخالصة العمالة' };
+export const ATTACH = { extract: 'المستخلص', ins: 'شهادة تأمينات', insurance: 'شهادة تأمينات', labor: 'شهادة عمالة' };
+export const balanceLabel = b => b >= 0 ? 'الباقي لمصطفى' : 'الباقي لماجيك';
 export const attachLinks = e => (e.attachments || []).map(a => `<a class="btn btn-o" target="_blank" rel="noopener" href="${esc(driveUrl(a))}">📎 ${ATTACH[a.kind] || 'مرفق'}: ${esc(a.name)}</a>`).join(' ');
 
 /* ---------- البيانات ---------- */
@@ -35,7 +36,7 @@ export const canOp = id => !!me && (me.owner || !me.perms?.ops?.length || me.per
 let fb, auth, store, onChange = () => {}, onError = (m, e) => {
   const box = document.querySelector('#err');
   document.querySelector('#boot')?.remove();
-  if (!box) return alert(m);
+  if (!box) return toast(m);
   box.hidden = false; box.textContent = m + (e?.code ? ' — (' + e.code + ')' : '');
 };
 const DKEY = 'mizaniya_demo_v1';
@@ -97,6 +98,7 @@ export async function init({ change, needAuth } = {}) {
   }, () => {});
 
   if (!needAuth) {
+    f.onSnapshot(f.collection(store, 'payments'), s => { db.payments = s.docs.map(d => ({ ...d.data(), id: d.id })); onChange(); }, () => {});
     f.onSnapshot(f.collection(store, 'invoices'), s => { db.invoices = s.docs.map(d => ({ ...d.data(), id: d.id })); onChange(); }, () => {});
     return;
   }
@@ -259,7 +261,8 @@ export const addLog = (action, target) => me
   ? save('log', { id: uid('log'), by: me.uid, byName: me.name, action, target, at: new Date().toISOString() })
   : Promise.resolve();
 
-export async function upload(file) {
+/* dest: { folder: [اسم العملية, اسم المستخلص], base: اسم الملف } */
+export async function upload(file, dest = {}) {
   if (!C.uploadUrl || DEMO) throw new Error('رفع المرفقات محتاج إعداد Firebase و Apps Script الأول.');
   if (file.size > 10 * 1024 * 1024) throw new Error('الملف أكبر من 10 ميجا.');
   const base64 = await new Promise((ok, no) => {
@@ -271,19 +274,30 @@ export async function upload(file) {
   const res = await fetch(C.uploadUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify({ idToken: await auth.currentUser.getIdToken(), name: file.name, mime: file.type, base64 })
+    body: JSON.stringify({ idToken: await auth.currentUser.getIdToken(), name: file.name, mime: file.type, folder: dest.folder, base: dest.base, base64 })
   });
   const out = await res.json();
   if (!out.url) throw new Error(out.error || 'فشل رفع الملف');
-  return out.url;
+  return { url: out.url, name: out.name || file.name };
 }
 
-export async function fetchFileBase64(fileId) {
-  if (!C.uploadUrl || DEMO || !fileId) return { ok: false };
-  const token = auth?.currentUser ? await auth.currentUser.getIdToken() : '';
-  const url = `${C.uploadUrl}?action=file&id=${encodeURIComponent(fileId)}&idToken=${encodeURIComponent(token)}`;
-  const res = await fetch(url);
-  return res.json();
+/* رسالة صغيرة بدل alert */
+export function toast(msg) {
+  const host = document.querySelector('dialog[open]') || document.body;
+  const t = document.createElement('div');
+  t.className = 'toast'; t.textContent = msg; host.appendChild(t);
+  setTimeout(() => t.remove(), 3500);
+}
+/* سؤال تأكيد بدل confirm */
+export function confirmBox(msg, yes = 'تأكيد') {
+  return new Promise(ok => {
+    const d = document.createElement('dialog');
+    d.className = 'confirm';
+    d.innerHTML = `<div class="p-5 flex flex-col gap-4"><div class="font-semibold">${esc(msg)}</div><div class="flex gap-2"><button class="btn" value="1">${esc(yes)}</button><button class="btn btn-o" value="">إلغاء</button></div></div>`;
+    d.addEventListener('click', ev => { const b = ev.target.closest('button'); if (b) d.close(b.value); });
+    d.addEventListener('close', () => { d.remove(); ok(d.returnValue === '1'); });
+    document.body.appendChild(d); d.showModal();
+  });
 }
 
 /* ---------- الطباعة ---------- */
@@ -298,12 +312,21 @@ export function printSheet(title, html) {
 }
 export function printStatement(scopeName, s) {
   printSheet('كشف حساب — ' + scopeName,
-    table(['العملية', 'البند', 'المستحق'], s.items.map(i => `<tr><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${fmtMoney(i.amount)}</td></tr>`)) +
+    table(['العملية', 'البند', 'المبلغ'], s.items.map(i => `<tr><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${fmtMoney(i.amount)}</td></tr>`)) +
+    ((s.pending || []).length ? '<h3 style="margin:14px 0 6px;font-weight:700">الشغل اللي لسه مخلصش</h3>' +
+      table(['العملية', 'البند', 'المبلغ'], s.pending.map(i => `<tr><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${fmtMoney(i.remaining)}</td></tr>`)) : '') +
     '<h3 style="margin:14px 0 6px;font-weight:700">الدفعات</h3>' +
     table(['التاريخ', 'ملاحظة', 'المبلغ'], s.payments.map(p => `<tr><td>${esc(dmy(p.date))}</td><td>${esc(p.note)}</td><td class="num">${fmtMoney(p.amount)}</td></tr>`)) +
-    `<div style="margin-top:14px;font-size:14px;font-weight:700">إجمالي المستحق: ${fmtMoney(s.due)} — المدفوع: ${fmtMoney(s.paid)} — ${s.balance >= 0 ? 'الباقي' : 'مدفوع بالزيادة'}: ${fmtMoney(Math.abs(s.balance))} ج.م</div>`);
+    `<div style="margin-top:14px;font-size:14px;font-weight:700">الشغل اللي خلص: ${fmtMoney(s.due)} — المدفوع: ${fmtMoney(s.paid)} — ${balanceLabel(s.balance)}: ${fmtMoney(Math.abs(s.balance))} ج.م</div>`);
 }
 export function printInvoice(inv) {
+  if (inv.type === 'statement') {
+    return printSheet(inv.no + (inv.from || inv.to ? ` — من ${inv.from ? dmy(inv.from) : 'البداية'} إلى ${dmy(inv.to || inv.date)}` : ''),
+      table(['التاريخ', 'العملية', 'الشغل', 'المبلغ'], inv.items.map(i => `<tr><td>${esc(dmy(i.date))}</td><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${fmtMoney(i.amount)}</td></tr>`), 'لا يوجد شغل في المدة دي.') +
+      '<h3 style="margin:14px 0 6px;font-weight:700">الدفعات</h3>' +
+      table(['التاريخ', 'ملاحظة', 'المبلغ'], (inv.payments || []).map(p => `<tr><td>${esc(dmy(p.date))}</td><td>${esc(p.note)}</td><td class="num">${fmtMoney(p.amount)}</td></tr>`), 'لا توجد دفعات في المدة دي.') +
+      `<div style="margin-top:14px;font-size:14px;font-weight:700;line-height:2">رصيد قبل المدة: ${fmtMoney(inv.opening)}<br>شغل المدة: ${fmtMoney(inv.due)}<br>دفعات المدة: ${fmtMoney(inv.paid)}<br>${balanceLabel(inv.balance)}: ${fmtMoney(Math.abs(inv.balance))} ج.م</div>${inv.notes ? `<p>${esc(inv.notes)}</p>` : ''}`);
+  }
   printSheet('فاتورة ' + inv.no + ' — ' + dmy(inv.date),
     table(['م', 'العملية', 'البند', 'المبلغ'], inv.items.map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${fmtMoney(i.amount)}</td></tr>`)) +
     `<div style="margin-top:12px;font-size:15px;font-weight:700">الإجمالي: ${fmtMoney(inv.total)} ج.م</div>${inv.notes ? `<p style="margin-top:8px">${esc(inv.notes)}</p>` : ''}`);

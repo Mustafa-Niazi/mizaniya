@@ -1,4 +1,4 @@
-import { init, db, DEMO, $, $$, esc, chip, empty, stat, table, head, driveUrl, ATTACH, printInvoice, printStatement } from './core.js';
+import { init, db, DEMO, $, $$, esc, chip, empty, stat, table, head, driveUrl, ATTACH, printInvoice, printStatement, balanceLabel } from './core.js';
 
 let scope = 'all';
 const view = $('#view');
@@ -14,7 +14,7 @@ const safeIsArchived = (op, extracts) => (typeof g().isArchived === 'function' ?
 const safeEstimates = (ext, op, rates) => (typeof g().estimates === 'function' ? g().estimates(ext, op, rates) : { excl: 0, incl: 0, ins: 0, labor: 0 });
 const safeNum = v => (typeof g().num === 'function' ? g().num(v) : (parseFloat(v) || 0));
 const safeMoney = v => (typeof g().money === 'function' ? g().money(v) : safeNum(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
-const safeStatement = (d, s) => (typeof g().statement === 'function' ? g().statement(d, s) : { items: [], payments: [], due: 0, paid: 0, allocated: 0, bulkAllocated: 0, unallocated: 0, balance: 0 });
+const safeStatement = (d, s) => (typeof g().statement === 'function' ? g().statement(d, s, true) : { pending: [], pendingTotal: 0, items: [], payments: [], due: 0, paid: 0, allocated: 0, bulkAllocated: 0, unallocated: 0, balance: 0 });
 const safeStepDone = (arr, i) => (typeof g().stepDone === 'function' ? g().stepDone(arr, i) : !!(arr && arr[i] && arr[i].done));
 const safeExtractStatus = e => (typeof g().extractStatus === 'function' ? g().extractStatus(e) : { text: '—', tone: 'info' });
 const fileStepsList = () => g().FILE_STEPS || [['docs', 'الورق معايا'], ['ins', 'اتقدم في التأمينات'], ['labor', 'اتقدم في العمالة'], ['opened', 'الملف اتفتح']];
@@ -200,12 +200,16 @@ function extView(e, op) {
 function accView() {
   if (scope !== 'all' && !db.ops.some(o => o.id === scope)) scope = 'all';
   const s = safeStatement(db, scope);
-  const invoices = db.invoices.filter(i => i.visible && (scope === 'all' || i.items.some(x => x.opId === scope)));
+  const shown = db.invoices.filter(i => i.visible && (scope === 'all' || (i.type === 'statement' ? i.scope === scope : i.items.some(x => x.opId === scope))));
+  const docTable = (list, key, none) => table(['الاسم', 'التاريخ', key === 'balance' ? 'الرصيد' : 'الإجمالي', ''], list.map(i => `<tr><td>${esc(i.no)}</td><td class="num">${esc(fmtDMY(i.date))}</td><td class="num">${key === 'balance' ? balanceLabel(i.balance) + ': ' + safeMoney(Math.abs(i.balance)) : safeMoney(i[key])}</td><td><button class="btn btn-o" data-print="${esc(i.id)}">🖨 طباعة</button></td></tr>`), none);
+  const rows = (list, key) => list.map(i => `<tr><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${safeMoney(i[key])}</td></tr>`);
   return head('كشف الحساب والفواتير') + `<div class="flex gap-2 mb-3 flex-wrap"><select id="scope" class="ctl !pl-8"><option value="all">كل العمليات</option>${db.ops.map(o => `<option value="${esc(o.id)}" ${o.id === scope ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select><button class="btn" data-print="statement">🖨 طباعة الكشف</button></div>
-  <div class="grid md:grid-cols-3 gap-3 mb-3">${stat('إجمالي اللي خلص (المستحق)', s.due)}${stat('اللي اندفع', s.paid, 'text-secondary')}${stat(s.balance >= 0 ? 'الباقي ليا (لمصطفي)' : 'ليهم (لماجيك)', Math.abs(s.balance), 'text-primary')}</div>
-  <div class="card !p-0 mb-3">${table(['اسم / رقم الفاتورة', 'التاريخ', 'الإجمالي', ''], invoices.map(i => `<tr><td>${esc(i.no)}</td><td class="num">${esc(fmtDMY(i.date))}</td><td class="num">${safeMoney(i.total)}</td><td><button class="btn btn-o" data-print="${esc(i.id)}">🖨 طباعة</button></td></tr>`), 'لا توجد فواتير ظاهرة.')}</div>
-  <div class="card !p-0 mb-3">${table(['العملية', 'البند', 'المستحق', 'اتدفع منه'], s.items.map(i => `<tr><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${safeMoney(i.amount)}</td><td class="num">${safeMoney(i.paid)}</td></tr>`), 'لا توجد بنود منتهية بعد.')}</div>
-  <div class="card !p-0">${table(['التاريخ', 'ملاحظة', 'المبلغ'], s.payments.map(p => `<tr><td class="num">${esc(fmtDMY(p.date))}</td><td>${esc(p.note)}</td><td class="num">${safeMoney(p.amount)}</td></tr>`), 'لا توجد دفعات.')}</div>`;
+  <div class="grid md:grid-cols-3 gap-3 mb-3">${stat('الشغل اللي مخلصش', s.pendingTotal)}${stat('اللي اندفع', s.paid, 'text-secondary')}${stat(balanceLabel(s.balance), Math.abs(s.balance), 'text-primary')}</div>
+  <h2 class="font-head font-semibold my-2">لسه مخلصش</h2><div class="card !p-0 mb-3">${table(['العملية', 'البند', 'الباقي'], rows(s.pending.filter(i => i.remaining > 0.009), 'remaining'), 'مفيش.')}</div>
+  <h2 class="font-head font-semibold my-2">خلص</h2><div class="card !p-0 mb-3">${table(['العملية', 'البند', 'المبلغ'], rows(s.items, 'amount'), 'مفيش.')}</div>
+  <h2 class="font-head font-semibold my-2">الدفعات</h2><div class="card !p-0 mb-3">${table(['التاريخ', 'ملاحظة', 'المبلغ'], s.payments.map(p => `<tr><td class="num">${esc(fmtDMY(p.date))}</td><td>${esc(p.note)}</td><td class="num">${safeMoney(p.amount)}</td></tr>`), 'لا توجد دفعات.')}</div>
+  <h2 class="font-head font-semibold my-2">الفواتير</h2><div class="card !p-0 mb-3">${docTable(shown.filter(i => i.type !== 'statement'), 'total', 'لا توجد فواتير ظاهرة.')}</div>
+  <h2 class="font-head font-semibold my-2">كشوف الحساب</h2><div class="card !p-0">${docTable(shown.filter(i => i.type === 'statement'), 'balance', 'لا توجد كشوف ظاهرة.')}</div>`;
 }
 
 function render() {

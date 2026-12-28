@@ -22,7 +22,7 @@ service cloud.firestore {
     }
     match /settings/{id} { allow read: if true; allow write: if isOwner(); }
     match /invoices/{id} { allow read: if true; allow write: if isOwner() || may('manage'); }
-    match /payments/{id} { allow read: if isOwner() || staff(); allow write: if isOwner() || may('manage'); }
+    match /payments/{id} { allow read: if true; allow write: if isOwner() || may('manage'); }
     match /requests/{id} {
       allow read: if isOwner() || (staff() && resource.data.by == request.auth.uid);
       allow create: if isOwner() || (staff() && request.resource.data.by == request.auth.uid
@@ -31,7 +31,8 @@ service cloud.firestore {
           || (request.resource.data.type == 'add_op' && may('addOp'))
           || (request.resource.data.type == 'edit_extract' && may('edit'))
           || (request.resource.data.type == 'edit_op' && (may('edit') || may('manage')))));
-      allow update, delete: if isOwner();
+      allow update: if isOwner();
+      allow delete: if isOwner() || (staff() && resource.data.by == request.auth.uid);
     }
     match /users/{uid} {
       allow read: if isOwner() || (signedIn() && request.auth.uid == uid);
