@@ -88,7 +88,7 @@ function syncSheet() {
     work.push(R(['الإجمالي', value], 'total'), R(['']));
     ins.push(R(['الإجمالي', ie, ip, le, lp], 'total'), R(['']));
     mine.push(R([op.name], 'title'), R(['البند', 'المستحق', 'اتدفع', 'الباقي'], 'head'));
-    st.items.forEach(function (i) { mine.push(R([i.label, i.amount, i.paid, i.remaining])); });
+    st.items.forEach(function (i) { mine.push(R([i.label, i.amount, i.paid, i.remaining])); }); st.pending.forEach(function (i) { mine.push(R([i.label + ' (لسه مخلصش)', i.amount, i.paid, i.remaining])); });
     var own = st.payments.reduce(function (s, p) { return s + num(p.amount); }, 0);
     mine.push(R(['إجمالي المستحق', st.due], 'total'), R(['']));
     sum.push(R([op.name, ex.length + '', value, ip, lp, st.due, own, st.due - own]));
@@ -123,11 +123,16 @@ function doPost(e) {
       if (!u || u.disabled || !(u.perms.addExtract || u.perms.addOp || u.perms.edit)) return json({ error: 'مالكش صلاحية رفع' });
     }
     if (!/^(application\/pdf|image\/(png|jpeg|webp))$/.test(body.mime)) return json({ error: 'PDF أو صورة بس' });
-    var folders = DriveApp.getFoldersByName('مرفقات الميزانية');
-    var folder = folders.hasNext() ? folders.next() : DriveApp.createFolder('مرفقات الميزانية');
-    var file = folder.createFile(Utilities.newBlob(Utilities.base64Decode(body.base64), body.mime, String(body.name)));
+    var lock = LockService.getScriptLock(); lock.waitLock(30000);
+    var file;
+    try {
+      var folder = folderFor(body.folder || []);
+      var ext = body.mime === 'application/pdf' ? '.pdf' : body.mime === 'image/png' ? '.png' : body.mime === 'image/webp' ? '.webp' : '.jpg';
+      var name = freeName(folder, clean(body.base || String(body.name).replace(/\.[^.]+$/, '')), ext);
+      file = folder.createFile(Utilities.newBlob(Utilities.base64Decode(body.base64), body.mime, name));
+    } finally { lock.releaseLock(); }
     file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-    return json({ url: 'https://drive.google.com/file/d/' + file.getId() + '/view' });
+    return json({ url: 'https://drive.google.com/file/d/' + file.getId() + '/view', name: file.getName() });
   } catch (err) { return json({ error: String(err) }); }
 }
 function json(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
@@ -152,16 +157,47 @@ function setPassword(user, body) {
   return res.getResponseCode() === 200 ? json({ ok: true }) : json({ error: res.getContentText().slice(0, 200) });
 }
 
-/* قراية مرفق قديم (لدمج ملفات PDF) */
-function doGet(e) {
-  try {
-    var p = e.parameter || {};
-    var user = p.action === 'file' && whoIs(p.idToken);
-    if (!user) return json({ ok: false });
-    if (!isOwnerUser(user) && !api('users/' + user.localId)) return json({ ok: false });
-    var file = DriveApp.getFileById(p.id), parents = file.getParents(), inside = false;
-    while (parents.hasNext()) if (parents.next().getName() === 'مرفقات الميزانية') inside = true;
-    if (!inside) return json({ ok: false });
-    return json({ ok: true, base64: Utilities.base64Encode(file.getBlob().getBytes()) });
-  } catch (err) { return json({ ok: false, error: String(err) }); }
+/* ---------- ترتيب الفولدرات: الميزانية / اسم العملية / المستخلص ---------- */
+function clean(s) { return String(s).replace(/[\/\\]/g, '-').trim().slice(0, 100) || 'ملف'; }
+function child(parent, name) {
+  var it = parent.getFoldersByName(name);
+  return it.hasNext() ? it.next() : parent.createFolder(name);
+}
+function folderFor(parts) {
+  var folder = child(DriveApp.getRootFolder(), 'الميزانية');
+  parts.forEach(function (p) { if (p) folder = child(folder, clean(p)); });
+  return folder;
+}
+/* شهادة تأمينات، وبعدها شهادة تأمينات 2 و3 */
+function freeName(folder, base, ext) {
+  var taken = {}, it = folder.getFiles();
+  while (it.hasNext()) taken[it.next().getName().replace(/\.[^.]+$/, '')] = true;
+  var name = base, n = 2;
+  while (taken[name]) name = base + ' ' + n++;
+  return name + ext;
+}
+
+/* شغلها مرة واحدة: بتنقل المرفقات القديمة للفولدرات الجديدة (اللينكات بتفضل شغالة) */
+function organizeFiles() {
+  var bases = { extract: 'المستخلص', insurance: 'شهادة تأمينات', ins: 'شهادة تأمينات', labor: 'شهادة عمالة' };
+  var ops = {};
+  function move(att, parts, base) {
+    var id = String(att.url || '').match(/[-\w]{25,}/);
+    if (!id) return;
+    try {
+      var file = DriveApp.getFileById(id[0]), folder = folderFor(parts), parents = file.getParents();
+      if (parents.hasNext() && parents.next().getId() === folder.getId()) return;
+      var ext = (file.getName().match(/\.[^.]+$/) || [''])[0];
+      file.setName(freeName(folder, clean(base), ext));
+      file.moveTo(folder);
+    } catch (e) { console.log(e); }
+  }
+  list('ops').forEach(function (o) {
+    ops[o.id] = o.name;
+    (o.docFiles || []).forEach(function (d) { move(d, [o.name], d.title || 'مستند'); });
+  });
+  list('extracts').forEach(function (e) {
+    if (!ops[e.opId]) return;
+    (e.attachments || []).forEach(function (a) { move(a, [ops[e.opId], extLabel(e)], bases[a.kind] || 'مرفق'); });
+  });
 }
