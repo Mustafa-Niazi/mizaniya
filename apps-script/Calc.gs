@@ -126,6 +126,27 @@ function excessText(r) {
   r.from.forEach(function (x) { out.push('اتخصم له ' + money(x.amount) + ' من ' + x.label); });
   return out.join(' — ');
 }
+/* اسم ملف المرفق على الدرايف */
+function fileBase(kind, e) {
+  var n = String((e && e.num) || '').trim();
+  var name = (n.indexOf('مستخلص') >= 0 ? n : 'مستخلص ' + n) + (e && e.type && e.type !== 'جاري' ? ' ' + e.type : '');
+  return kind === 'extract' ? name : name + ' - ' + (kind === 'labor' ? 'شهادة عمالة' : 'شهادة تأمينات');
+}
+/* الدفعة راحت فين. only = مجموعة البنود المطلوبة (لكشف عملية واحدة) */
+function paymentTo(db, p, only) {
+  var names = {};
+  (db.ops || []).forEach(function (o) { names['file:' + o.id] = o.name + ' — فتح الملف'; });
+  (db.extracts || []).forEach(function (e) { var o = (db.ops || []).filter(function (x) { return x.id === e.opId; })[0]; names[e.id] = (o ? o.name : '') + ' — ' + extLabel(e); });
+  var out = [], used = 0;
+  (p.allocations || []).forEach(function (a) {
+    if (!names[a.itemId]) return;
+    used += num(a.amount);
+    if (!only || only[a.itemId]) out.push(names[a.itemId] + ': ' + money(a.amount));
+  });
+  var free = r2Calc(num(p.amount) - used);
+  if (free > 0.009) out.push('لسه ما اتوزعش: ' + money(free));
+  return out.join(' ، ');
+}
 /* كشف الحساب لعملية أو للكل (opId = 'all'). defer=true للفرونت: باقي الفاتورة اللي اتأجل يتحسب "لسه مخلصش" */
 function statement(db, opId, defer) {
   var allOps = (db && db.ops) || [], allExtracts = (db && db.extracts) || [], allPayments = (db && db.payments) || [];
@@ -183,6 +204,12 @@ function statement(db, opId, defer) {
     } else if (share > 0) payments.push({ id: p.id, opId: p.opId, date: p.date, amount: share, note: (p.note || '') + ' (من دفعة مجمعة)', shared: true });
   });
 
+  payments = payments.map(function (p) {
+    var src = allPayments.filter(function (x) { return x.id === p.id; })[0] || p, c = {};
+    for (var k in p) c[k] = p[k];
+    c.to = paymentTo(db, src, opId === 'all' ? null : inScope);
+    return c;
+  });
   var sum = function (a, k) { return r2Calc(a.reduce(function (t, i) { return t + num(i[k]); }, 0)); };
   var due = sum(items, 'amount'), paid = sum(payments, 'amount');
   return { items: items, pending: pending, pendingTotal: sum(pending, 'remaining'), payments: payments, due: due, paid: paid,
@@ -199,7 +226,7 @@ function periodStatement(db, opId, from, to) {
   var opening = r2Calc(total(s.items.filter(function (i) { return before(i.date || ''); })) - total(s.payments.filter(function (p) { return before(p.date || ''); })));
   return {
     items: items.map(function (i) { return { id: i.id, opId: i.opId, opName: i.opName, label: i.label, amount: i.amount, date: i.date || '' }; }),
-    payments: payments.map(function (p) { return { date: p.date || '', note: p.note || '', amount: num(p.amount) }; }),
+    payments: payments.map(function (p) { return { date: p.date || '', note: p.note || '', amount: num(p.amount), to: p.to || '' }; }),
     opening: opening, due: total(items), paid: total(payments), balance: r2Calc(opening + total(items) - total(payments))
   };
 }

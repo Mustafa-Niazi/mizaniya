@@ -117,6 +117,8 @@ function doPost(e) {
     var user = whoIs(body.idToken);
     if (!user) return json({ error: 'سجل دخول تاني' });
     if (body.action === 'setPassword') return setPassword(user, body);
+    if (body.action === 'ping') return json({ ok: true, v: 3 });
+    if (body.action === 'trash' || body.action === 'rename') return manageFile(user, body);
     if (String(user.email).toLowerCase() !== OWNER_EMAIL.toLowerCase()) {
       var doc = api('users/' + user.localId);
       var u = doc && fields(doc.fields);
@@ -131,6 +133,7 @@ function doPost(e) {
       var name = freeName(folder, clean(body.base || String(body.name).replace(/\.[^.]+$/, '')), ext);
       file = folder.createFile(Utilities.newBlob(Utilities.base64Decode(body.base64), body.mime, name));
     } finally { lock.releaseLock(); }
+    file.setDescription(user.localId);
     file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
     return json({ url: 'https://drive.google.com/file/d/' + file.getId() + '/view', name: file.getName() });
   } catch (err) { return json({ error: String(err) }); }
@@ -173,13 +176,37 @@ function freeName(folder, base, ext) {
   var taken = {}, it = folder.getFiles();
   while (it.hasNext()) taken[it.next().getName().replace(/\.[^.]+$/, '')] = true;
   var name = base, n = 2;
-  while (taken[name]) name = base + ' ' + n++;
+  while (taken[name]) name = base + ' (' + n++ + ')';
   return name + ext;
+}
+
+/* هل الملف ده من ملفات الموقع؟ */
+function ours(file) {
+  var queue = [], it = file.getParents(), depth = 0;
+  while (it.hasNext()) queue.push(it.next());
+  while (queue.length && depth++ < 10) {
+    var f = queue.shift(), n = f.getName();
+    if (n === 'الميزانية' || n === 'مرفقات الميزانية') return true;
+    var up = f.getParents(); while (up.hasNext()) queue.push(up.next());
+  }
+  return false;
+}
+/* مسح أو تغيير اسم: المالك، أو اللي رفع الملف، أو موظف معاه صلاحية التعديل */
+function manageFile(user, body) {
+  var file = DriveApp.getFileById(body.id);
+  if (!ours(file)) return json({ error: 'الملف مش تبع الموقع' });
+  if (!isOwnerUser(user) && file.getDescription() !== user.localId) {
+    var doc = api('users/' + user.localId), u = doc && fields(doc.fields);
+    if (!u || u.disabled || !u.perms.edit) return json({ error: 'مالكش صلاحية' });
+  }
+  if (body.action === 'trash') { file.setTrashed(true); return json({ ok: true }); }
+  var ext = (file.getName().match(/\.[^.]+$/) || [''])[0], base = clean(body.base);
+  if (file.getName().replace(/\.[^.]+$/, '') !== base) file.setName(freeName(file.getParents().next(), base, ext));
+  return json({ ok: true, name: file.getName() });
 }
 
 /* شغلها مرة واحدة: بتنقل المرفقات القديمة للفولدرات الجديدة (اللينكات بتفضل شغالة) */
 function organizeFiles() {
-  var bases = { extract: 'المستخلص', insurance: 'شهادة تأمينات', ins: 'شهادة تأمينات', labor: 'شهادة عمالة' };
   var ops = {};
   function move(att, parts, base) {
     var id = String(att.url || '').match(/[-\w]{25,}/);
@@ -198,6 +225,6 @@ function organizeFiles() {
   });
   list('extracts').forEach(function (e) {
     if (!ops[e.opId]) return;
-    (e.attachments || []).forEach(function (a) { move(a, [ops[e.opId], extLabel(e)], bases[a.kind] || 'مرفق'); });
+    (e.attachments || []).forEach(function (a) { move(a, [ops[e.opId]], fileBase(a.kind, e)); });
   });
 }
