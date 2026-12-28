@@ -183,6 +183,16 @@ function stepsCard(title, names, steps) {
   return `<div class="card"><b>${title}</b><div class="mt-2">${body}</div></div>`;
 }
 
+/* تقديري → المطلوب (لما يتحسب) → المدفوع (لما يندفع). الصفر قيمة عادية */
+function moneyCard(e, kind, estimate, cls) {
+  const name = kind === 'ins' ? 'التأمينات' : 'العمالة';
+  const has = v => v !== undefined && v !== null && String(v) !== '';
+  const calculated = safeStepDone(kind === 'ins' ? e.insSteps : e.laborSteps, kind === 'ins' ? 4 : 1);
+  if (has(e[kind + 'Paid'])) return stat(name + ' المدفوعة', safeNum(e[kind + 'Paid']), cls);
+  if (calculated && has(e[kind + 'Required'])) return stat(kind === 'ins' ? 'المطلوب للتأمينات' : 'المطلوب للعمالة', safeNum(e[kind + 'Required']), cls);
+  return stat(name + ' (تقديري)', estimate, cls);
+}
+
 function extView(e, op) {
   const x = safeEstimates(e, op, db.rates);
   const code = (t, v) => `<div class="card flex justify-between items-center"><div><div class="text-xs text-muted">${t}</div><div class="num text-lg">${esc(v || '—')}</div></div>${v ? `<button class="btn btn-o" data-copy="${esc(v)}">نسخ</button>` : ''}</div>`;
@@ -190,8 +200,7 @@ function extView(e, op) {
   <div class="card mb-3 text-base">${chip(safeExtractStatus(e))} أضافه: <b>${esc(e.createdByName || '—')}</b> <span class="num text-muted">${esc(fmtDMY((e.createdAt || '').slice(0, 10)))}</span>
     <div class="text-muted">الفترة: ${esc(fmtDMY(e.startDate))} ← ${esc(fmtDMY(e.endDate))} | تاريخ العلم: ${esc(fmtDMY(e.knownDate))}</div>
     ${e.notes ? `<div class="mt-2 inline-block bg-mid/60 text-primary px-2.5 py-1 rounded text-sm">ملاحظة: ${esc(e.notes)}</div>` : ''}</div>
-  <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-3">${stat('قيمة المستخلص', x.excl)}${stat('شامل الضريبة', x.incl)}${stat('التأمينات (تقديري)', x.ins, 'text-primary')}${stat('العمالة (تقديري)', x.labor, 'text-secondary')}
-    ${stat('تأمينات اندفعت', e.insPaid)}${stat('عمالة اندفعت', e.laborPaid)}</div>
+  <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-3">${stat('قيمة المستخلص', x.excl)}${stat('شامل الضريبة', x.incl)}${moneyCard(e, 'ins', x.ins, 'text-primary')}${moneyCard(e, 'labor', x.labor, 'text-secondary')}</div>
   <div class="grid md:grid-cols-2 gap-3 mb-3">${code('رقم المستخلص في التأمينات', e.insExtractNo || e.insCode)}${code('رقم المستخلص في العمالة', e.laborCode)}${stepsCard('التأمينات الاجتماعية', insStepsList(), e.insSteps)}${stepsCard('العمالة غير المنتظمة', labStepsList(), e.laborSteps)}</div>
   <div class="card mb-3 text-base">شهادات الجهاز: ${e.cert?.done ? `✅ اتقدمت <span class="num">${esc(fmtDMY(e.cert.date))}</span> ${e.cert.note ? `<span class="text-xs text-primary bg-mid/60 px-2 py-0.5 rounded mr-1">ملاحظة: ${esc(e.cert.note)}</span>` : ''}` : 'لسه'}</div>
   ${attachmentsDetails(e)}`;
@@ -203,11 +212,13 @@ function accView() {
   const shown = db.invoices.filter(i => i.visible && (scope === 'all' || (i.type === 'statement' ? i.scope === scope : i.items.some(x => x.opId === scope))));
   const docTable = (list, key, none) => table(['الاسم', 'التاريخ', key === 'balance' ? 'الرصيد' : 'الإجمالي', ''], list.map(i => `<tr><td>${esc(i.no)}</td><td class="num">${esc(fmtDMY(i.date))}</td><td class="num">${key === 'balance' ? balanceLabel(i.balance) + ': ' + safeMoney(Math.abs(i.balance)) : safeMoney(i[key])}</td><td><button class="btn btn-o" data-print="${esc(i.id)}">🖨 طباعة</button></td></tr>`), none);
   const rows = (list, key) => list.map(i => `<tr><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${safeMoney(i[key])}</td></tr>`);
+  const free = scope === 'all' ? 0 : safeStatement(db, 'all').unallocated;
+  const freeNote = free > 0.009 && s.balance > 0 ? `<div class="bg-info text-on-info rounded p-2 mb-3">فيه رصيد ${safeMoney(free)} لسه ما اتوزعش على العمليات. لو اتحسب على دي الباقي يبقا ${safeMoney(Math.max(0, Math.round((s.balance - free) * 100) / 100))}.</div>` : '';
   return head('كشف الحساب والفواتير') + `<div class="flex gap-2 mb-3 flex-wrap"><select id="scope" class="ctl !pl-8"><option value="all">كل العمليات</option>${db.ops.map(o => `<option value="${esc(o.id)}" ${o.id === scope ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select><button class="btn" data-print="statement">🖨 طباعة الكشف</button></div>
   <div class="grid md:grid-cols-3 gap-3 mb-3">${stat('الشغل اللي مخلصش', s.pendingTotal)}${stat('اللي اندفع', s.paid, 'text-secondary')}${stat(balanceLabel(s.balance), Math.abs(s.balance), 'text-primary')}</div>
-  <h2 class="font-head font-semibold my-2">لسه مخلصش</h2><div class="card !p-0 mb-3">${table(['العملية', 'البند', 'الباقي'], rows(s.pending.filter(i => i.remaining > 0.009), 'remaining'), 'مفيش.')}</div>
+  ${freeNote}<h2 class="font-head font-semibold my-2">لسه مخلصش</h2><div class="card !p-0 mb-3">${table(['العملية', 'البند', 'الباقي'], rows(s.pending.filter(i => i.remaining > 0.009), 'remaining'), 'مفيش.')}</div>
   <h2 class="font-head font-semibold my-2">خلص</h2><div class="card !p-0 mb-3">${table(['العملية', 'البند', 'المبلغ'], rows(s.items, 'amount'), 'مفيش.')}</div>
-  <h2 class="font-head font-semibold my-2">الدفعات</h2><div class="card !p-0 mb-3">${table(['التاريخ', 'ملاحظة', 'المبلغ'], s.payments.map(p => `<tr><td class="num">${esc(fmtDMY(p.date))}</td><td>${esc(p.note)}</td><td class="num">${safeMoney(p.amount)}</td></tr>`), 'لا توجد دفعات.')}</div>
+  <h2 class="font-head font-semibold my-2">الدفعات</h2><div class="card !p-0 mb-3">${table(['التاريخ', 'ملاحظة', 'راحت فين', 'المبلغ'], s.payments.map(p => `<tr><td class="num">${esc(fmtDMY(p.date))}</td><td>${esc(p.note)}</td><td class="text-xs">${esc(p.to || '—')}</td><td class="num">${safeMoney(p.amount)}</td></tr>`), 'لا توجد دفعات.')}</div>
   <h2 class="font-head font-semibold my-2">الفواتير</h2><div class="card !p-0 mb-3">${docTable(shown.filter(i => i.type !== 'statement'), 'total', 'لا توجد فواتير ظاهرة.')}</div>
   <h2 class="font-head font-semibold my-2">كشوف الحساب</h2><div class="card !p-0">${docTable(shown.filter(i => i.type === 'statement'), 'balance', 'لا توجد كشوف ظاهرة.')}</div>`;
 }

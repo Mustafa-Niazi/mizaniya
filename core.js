@@ -281,6 +281,32 @@ export async function upload(file, dest = {}) {
   return { url: out.url, name: out.name || file.name };
 }
 
+async function script(body) {
+  const res = await fetch(C.uploadUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ ...body, idToken: await auth.currentUser.getIdToken() }) });
+  return res.json();
+}
+/* هل Apps Script المنشور هو النسخة الجديدة؟ */
+export async function scriptIsNew() {
+  if (DEMO || !C.uploadUrl) return true;
+  try { return (await script({ action: 'ping' })).v >= 3; } catch { return false; }
+}
+const fileId = url => String(url || '').match(/[-\w]{25,}/)?.[0];
+/* مسح من الدرايف (بيروح سلة المهملات) */
+export async function trashFile(url) {
+  const id = fileId(url);
+  if (DEMO || !C.uploadUrl || !id) return;
+  try { const out = await script({ action: 'trash', id }); if (!out.ok) toast('الملف اتشال من الموقع بس ما اتمسحش من الدرايف.'); }
+  catch { toast('الملف اتشال من الموقع بس ما اتمسحش من الدرايف.'); }
+}
+export async function renameFile(url, base) {
+  const id = fileId(url);
+  if (DEMO || !C.uploadUrl || !id) return null;
+  try { const out = await script({ action: 'rename', id, base }); if (out.ok) return out.name; } catch {}
+  toast('الاسم اتغير في الموقع بس ما اتغيرش في الدرايف.');
+  return null;
+}
+
 /* رسالة صغيرة بدل alert */
 export function toast(msg) {
   const host = document.querySelector('dialog[open]') || document.body;
@@ -293,7 +319,7 @@ export function confirmBox(msg, yes = 'تأكيد') {
   return new Promise(ok => {
     const d = document.createElement('dialog');
     d.className = 'confirm';
-    d.innerHTML = `<div class="p-5 flex flex-col gap-4"><div class="font-semibold">${esc(msg)}</div><div class="flex gap-2"><button class="btn" value="1">${esc(yes)}</button><button class="btn btn-o" value="">إلغاء</button></div></div>`;
+    d.innerHTML = `<div class="p-5 flex flex-col gap-4"><div class="font-semibold">${esc(msg)}</div><div class="flex gap-2"><button class="btn" value="1">${esc(yes)}</button>${yes === 'تمام' ? '' : '<button class="btn btn-o" value="">إلغاء</button>'}</div></div>`;
     d.addEventListener('click', ev => { const b = ev.target.closest('button'); if (b) d.close(b.value); });
     d.addEventListener('close', () => { d.remove(); ok(d.returnValue === '1'); });
     document.body.appendChild(d); d.showModal();
@@ -310,22 +336,24 @@ export function printSheet(title, html) {
   document.title = 'الميزانية';
   (document.fonts?.ready || Promise.resolve()).then(() => window.print());
 }
+const payTable = list => '<h3 style="margin:14px 0 6px;font-weight:700">الدفعات</h3>' +
+  table(['التاريخ', 'ملاحظة', 'راحت فين', 'المبلغ'], list.map(p => `<tr><td>${esc(dmy(p.date))}</td><td>${esc(p.note)}</td><td>${esc(p.to || '—')}</td><td class="num">${fmtMoney(p.amount)}</td></tr>`), 'لا توجد دفعات.');
+const totalsTable = rows => '<h3 style="margin:14px 0 6px;font-weight:700">الإجماليات</h3>' +
+  table(['البيان', 'المبلغ (ج.م)'], rows.map(([t, v]) => `<tr><td><b>${t}</b></td><td class="num"><b>${fmtMoney(v)}</b></td></tr>`));
 export function printStatement(scopeName, s) {
   printSheet('كشف حساب — ' + scopeName,
     table(['العملية', 'البند', 'المبلغ'], s.items.map(i => `<tr><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${fmtMoney(i.amount)}</td></tr>`)) +
     ((s.pending || []).length ? '<h3 style="margin:14px 0 6px;font-weight:700">الشغل اللي لسه مخلصش</h3>' +
       table(['العملية', 'البند', 'المبلغ'], s.pending.map(i => `<tr><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${fmtMoney(i.remaining)}</td></tr>`)) : '') +
-    '<h3 style="margin:14px 0 6px;font-weight:700">الدفعات</h3>' +
-    table(['التاريخ', 'ملاحظة', 'المبلغ'], s.payments.map(p => `<tr><td>${esc(dmy(p.date))}</td><td>${esc(p.note)}</td><td class="num">${fmtMoney(p.amount)}</td></tr>`)) +
-    `<div style="margin-top:14px;font-size:14px;font-weight:700">الشغل اللي خلص: ${fmtMoney(s.due)} — المدفوع: ${fmtMoney(s.paid)} — ${balanceLabel(s.balance)}: ${fmtMoney(Math.abs(s.balance))} ج.م</div>`);
+    payTable(s.payments) +
+    totalsTable([['الشغل اللي خلص', s.due], ['المدفوع', s.paid], [balanceLabel(s.balance), Math.abs(s.balance)]]));
 }
 export function printInvoice(inv) {
   if (inv.type === 'statement') {
     return printSheet(inv.no + (inv.from || inv.to ? ` — من ${inv.from ? dmy(inv.from) : 'البداية'} إلى ${dmy(inv.to || inv.date)}` : ''),
       table(['التاريخ', 'العملية', 'الشغل', 'المبلغ'], inv.items.map(i => `<tr><td>${esc(dmy(i.date))}</td><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${fmtMoney(i.amount)}</td></tr>`), 'لا يوجد شغل في المدة دي.') +
-      '<h3 style="margin:14px 0 6px;font-weight:700">الدفعات</h3>' +
-      table(['التاريخ', 'ملاحظة', 'المبلغ'], (inv.payments || []).map(p => `<tr><td>${esc(dmy(p.date))}</td><td>${esc(p.note)}</td><td class="num">${fmtMoney(p.amount)}</td></tr>`), 'لا توجد دفعات في المدة دي.') +
-      `<div style="margin-top:14px;font-size:14px;font-weight:700;line-height:2">رصيد قبل المدة: ${fmtMoney(inv.opening)}<br>شغل المدة: ${fmtMoney(inv.due)}<br>دفعات المدة: ${fmtMoney(inv.paid)}<br>${balanceLabel(inv.balance)}: ${fmtMoney(Math.abs(inv.balance))} ج.م</div>${inv.notes ? `<p>${esc(inv.notes)}</p>` : ''}`);
+      payTable(inv.payments || []) +
+      totalsTable([['رصيد قبل المدة', inv.opening], ['شغل المدة', inv.due], ['دفعات المدة', inv.paid], [balanceLabel(inv.balance), Math.abs(inv.balance)]]) + (inv.notes ? `<p>${esc(inv.notes)}</p>` : ''));
   }
   printSheet('فاتورة ' + inv.no + ' — ' + dmy(inv.date),
     table(['م', 'العملية', 'البند', 'المبلغ'], inv.items.map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${fmtMoney(i.amount)}</td></tr>`)) +

@@ -1,8 +1,8 @@
-import { init, db, DEMO, me, can, canOp, $, $$, esc, uid, today, dmy, chip, empty, stat, table, head, attachLinks, ATTACH, save, remove, saveRates, addLog, login, logout, changePassword, createUser, upload, changeUsername, setUserPassword, printInvoice, printStatement, toast, confirmBox, balanceLabel, driveUrl } from './core.js';
+import { init, db, DEMO, me, can, canOp, $, $$, esc, uid, today, dmy, chip, empty, stat, table, head, attachLinks, ATTACH, save, remove, saveRates, addLog, login, logout, changePassword, createUser, upload, changeUsername, setUserPassword, printInvoice, printStatement, toast, confirmBox, balanceLabel, driveUrl, trashFile, renameFile, scriptIsNew } from './core.js';
 
 const view = $('#view'), dlg = $('#dlg');
 let tab = 'ops', opId = null, scope = 'all';
-let logPick = '';
+let logMode = 'all', logA = '', logB = '', showHidden = false;
 
 const g = () => globalThis;
 const fileStepsList = () => g().FILE_STEPS || [['docs', 'الورق معايا'], ['ins', 'اتقدم في التأمينات'], ['labor', 'اتقدم في العمالة'], ['opened', 'الملف اتفتح']];
@@ -27,12 +27,12 @@ const myRequests = () => (db.requests || []).filter(r => r.by === me?.uid).sort(
 
 const TABS = () => [
   ['ops', 'العمليات والمستخلصات'],
-  ['arch', 'أرشيف العمليات'],
+  ...(me?.owner || me?.perms?.viewArchive ? [['arch', 'أرشيف العمليات']] : []),
   ['acc', 'كشف الحساب والفواتير'],
   ...(me?.owner || me?.perms?.viewIns ? [['ins', 'كشف التأمينات']] : []),
   ...(canViewLog() ? [['log', 'سجل النشاط']] : []),
   ...(me?.owner
-    ? [['approvals', `طلبات الاعتماد (${pendingCount()})`], ['users', 'المستخدمين والصلاحيات']]
+    ? [['approvals', `طلبات الاعتماد (${pendingCount()})`], ['users', 'المستخدمين والصلاحيات'], ['backup', 'نسخ احتياطي']]
     : [['my-reqs', `طلباتي (${myRequests().filter(r => r.status === 'pending').length})`]])
 ];
 const btn = (act, text, id = '', cls = 'btn-o') => `<button type="button" class="btn ${cls}" data-act="${act}" data-id="${esc(id)}">${text}</button>`;
@@ -66,8 +66,12 @@ function form(title, body, onSave, onOpen) {
 }
 const grid = html => `<div class="grid sm:grid-cols-3 gap-2.5">${html}</div>`;
 
-async function submitApproval(type, targetCol, targetId, payload, summary) {
-  const rec = { id: uid('req'), type, targetCol, targetId, payload, summary, status: 'pending', by: me.uid, byName: me.name, at: new Date().toISOString() };
+async function submitApproval(type, targetCol, targetId, payload, summary, old) {
+  /* تعديل طلب قديم بيتسجل في نفس الطلب. لو كان متوافق عليه يبقا "تعديل" */
+  const revision = !!old && (old.revision || old.status === 'approved');
+  const rec = old
+    ? { ...old, payload, targetId: revision ? old.targetId : targetId, summary: (revision ? 'تعديل: ' : '') + summary, status: 'pending', revision, hidden: false, byName: me.name, editedAt: new Date().toISOString() }
+    : { id: uid('req'), type, targetCol, targetId, payload, summary, status: 'pending', by: me.uid, byName: me.name, at: new Date().toISOString() };
   await save('requests', rec);
   await addLog('طلب اعتماد', `${summary} (${me.name})`);
   toast('اتبعت طلب للمالك. هتلاقي حالته في «طلباتي».');
@@ -96,6 +100,22 @@ function bindStepOrder(f, rules) {
   });
   f.addEventListener('change', run); run();
 }
+const fileBase_ = (k, e) => g().fileBase(k, e);
+const info = m => confirmBox(m, 'تمام');
+const urlsOf = x => [...(x?.attachments || []), ...(x?.docFiles || [])].map(a => a.url);
+/* امسح من الدرايف الملفات اللي مبقاش حد مستخدمها */
+async function trashUnused(urls, skipReq) {
+  const used = new Set([...db.ops, ...db.extracts, ...(db.requests || []).filter(r => r.id !== skipReq).map(r => r.payload)].flatMap(urlsOf));
+  for (const u of new Set(urls)) if (u && !used.has(u)) await trashFile(u);
+}
+/* فلوس أو فواتير مربوطة بالبنود دي */
+function blockers(ids) {
+  const set = new Set(ids), out = [];
+  const money = db.payments.flatMap(p => p.allocations || []).filter(a => set.has(a.itemId)).reduce((t, a) => t + safeNum(a.amount), 0);
+  if (money > 0.009) out.push(`فلوس ${safeMoney(money)} ج.م (انقلها من «تعديل التوزيع» أو امسح الدفعة)`);
+  db.invoices.filter(i => i.type !== 'statement' && [...i.items, ...(i.deferred || [])].some(x => set.has(x.id))).forEach(i => out.push(`فاتورة ${i.no} (امسحها الأول)`));
+  return out;
+}
 const fileLinks = list => (list || []).length ? `<div class="flex flex-wrap gap-2">${list.map(a => `<a class="btn btn-o" target="_blank" rel="noopener" href="${esc(driveUrl(a))}">📎 ${esc(a.title || ATTACH[a.kind] || 'مرفق')}: ${esc(a.name)}</a>`).join('')}</div>` : '';
 
 /* تنبيه: زيادة لسه ما اتحددش تتسوى فين في نفس العملية */
@@ -120,7 +140,7 @@ function setUploadStatus(formEl, kind, text, state) {
 
 /* dest(kind) بيرجع فولدر واسم الملف، أو رسالة لو لسه ناقص بيانات */
 function bindInstantUploads(formEl, dest) {
-  const staged = [...(formEl.initialStaged || [])];
+  const staged = [...(formEl.initialStaged || [])], removed = [];
   let uploading = 0;
   const saveBtn = $('button.btn:not(.btn-o)', formEl);
   const sync = () => { if (!saveBtn) return; saveBtn.disabled = uploading > 0; saveBtn.textContent = uploading > 0 ? 'جاري رفع الملف...' : 'حفظ'; };
@@ -133,7 +153,7 @@ function bindInstantUploads(formEl, dest) {
         <a class="underline" target="_blank" rel="noopener" href="${esc(driveUrl(a))}">📎 <b>${esc(ATTACH[a.kind] || a.kind)}</b>: ${esc(a.name)}</a>
         <button type="button" class="btn btn-o !py-0.5 !px-2 text-xs text-error" data-rm-staged="${i}">إزالة</button></div>`).join('') : '';
   };
-  list.addEventListener('click', ev => { const rm = ev.target.closest('[data-rm-staged]'); if (rm) { staged.splice(Number(rm.dataset.rmStaged), 1); render_(); } });
+  list.addEventListener('click', ev => { const rm = ev.target.closest('[data-rm-staged]'); if (rm) { removed.push(...staged.splice(Number(rm.dataset.rmStaged), 1).map(a => a.url)); render_(); } });
   formEl.addEventListener('change', async ev => {
     const input = ev.target.closest('input[type="file"][data-up-input]');
     if (!input || !input.files?.length) return;
@@ -152,10 +172,8 @@ function bindInstantUploads(formEl, dest) {
     finally { uploading--; input.value = ''; sync(); }
   });
   render_();
-  return { getStaged: () => staged, isUploading: () => uploading > 0 };
+  return { getStaged: () => staged, getRemoved: () => removed, isUploading: () => uploading > 0 };
 }
-const folderBase = { extract: 'المستخلص', insurance: 'شهادة تأمينات', labor: 'شهادة عمالة' };
-
 function opForm(op = {}, req = null) {
   const isOwner = !!me.owner;
   const isNew = !op.id || !!req;
@@ -229,8 +247,10 @@ function opForm(op = {}, req = null) {
         fileSteps, notes: gVal('notes')
       };
 
-      if (!isOwner && !op.id) {
-        await submitApproval('add_op', 'ops', rec.id, { ...rec, createdBy: me.uid, createdByName: me.name }, `إضافة عملية ${rec.name}`);
+      if (!isOwner && (!op.id || req)) {
+        const dropped = docsList.filter((_, i) => d.has('del_doc_' + i)).map(a => a.url);
+        await submitApproval('add_op', 'ops', rec.id, { ...rec, createdBy: me.uid, createdByName: me.name }, `إضافة عملية ${rec.name}`, req);
+        if (!req || (!req.revision && req.status !== 'approved')) await trashUnused(dropped);
         return;
       }
       if (!isOwner && op.id && op.createdBy === 'owner') {
@@ -238,7 +258,15 @@ function opForm(op = {}, req = null) {
         return;
       }
       if (!rec.createdBy) rec.createdBy = isOwner ? 'owner' : me.uid;
+      /* لو غيرت اسم مستند، الملف على الدرايف يتسمى بيه */
+      for (const [i, doc] of docsList.entries()) {
+        const title = gVal('title_doc_' + i);
+        if (!title || title === doc.title || d.has('del_doc_' + i)) continue;
+        const k = rec.docFiles.indexOf(doc);
+        rec.docFiles[k] = { ...doc, title, name: (await renameFile(doc.url, title)) || doc.name };
+      }
       await save('ops', rec);
+      await trashUnused(docsList.filter((_, i) => d.has('del_doc_' + i)).map(a => a.url), req?.id);
       if (req) await save('requests', { ...req, status: 'approved', reviewedAt: new Date().toISOString() });
       await addLog(req ? 'اعتماد طلب' : isNew ? 'إضافة عملية' : 'تعديل عملية', rec.name);
       opId = rec.id;
@@ -252,6 +280,7 @@ function opForm(op = {}, req = null) {
         docsBox.innerHTML = all.length
           ? all.map(a => `<div class="flex items-center justify-between gap-2 bg-low rounded p-2 text-xs">
               <a class="underline" target="_blank" rel="noopener" href="${esc(driveUrl(a))}"><b>${esc(a.title || a.name)}</b> — ${esc(a.name)}</a>
+              ${a._idx !== undefined && isOwner ? `<input class="ctl" name="title_doc_${a._idx}" value="${esc(a.title || '')}" placeholder="اسم المستند">` : ''}
               ${a._idx !== undefined ? K('del_doc_' + a._idx, 'حذف', false) : `<button type="button" class="btn btn-o !py-0.5 !px-2 text-xs text-error" data-rm-doc="${a._stagedIdx}">إزالة</button>`}
             </div>`).join('')
           : '<div class="text-xs text-muted">لا توجد مستندات مضافة.</div>';
@@ -309,7 +338,9 @@ function opForm(op = {}, req = null) {
 }
 
 function addExtractForm(op, req = null) {
-  const isOwner = !!me.owner, p = req?.payload || {};
+  const isOwner = !!me.owner;
+  const live = req?.revision || req?.status === 'approved' ? db.extracts.find(x => x.id === req.targetId) : null;
+  const p = live ? { ...req.payload, ...live, attachments: live.attachments.filter(a => a.kind === 'extract') } : req?.payload || {};
   let uploader;
   form((req ? 'طلب ' + esc(req.byName) : 'إضافة مستخلص') + ' — ' + esc(op.name),
     (req ? '<div class="text-xs text-secondary">راجع المرفقات تحت قبل ما تحفظ.</div>' + fileLinks(p.attachments) : '') +
@@ -328,8 +359,8 @@ function addExtractForm(op, req = null) {
       if (uploader?.isUploading()) return 'استنى لحد ما يخلص رفع الملف.';
       const n = String(d.get('num')).trim(), type = d.get('type');
       const id = `${op.id}_${encodeURIComponent(type)}_${encodeURIComponent(n)}`;
-      if (db.extracts.some(e => e.opId === op.id && e.type === type && String(e.num).trim() === n)) return 'المستخلص ده متسجل قبل كده بنفس النوع.';
-      if (!isOwner && myRequests().some(r => r.status === 'pending' && r.targetId === id)) return 'فيه طلب للمستخلص ده لسه مستني الموافقة.';
+      if (db.extracts.some(e => e.id !== live?.id && e.opId === op.id && e.type === type && String(e.num).trim() === n)) return 'المستخلص ده متسجل قبل كده بنفس النوع.';
+      if (!isOwner && myRequests().some(r => r.status === 'pending' && r.targetId === id && r.id !== req?.id)) return 'فيه طلب للمستخلص ده لسه مستني الموافقة.';
       const value = safeNum(d.get('value'));
       const mode = d.get('mode') === 'incl' ? 'incl' : 'excl';
       const valueExclVat = mode === 'incl' ? r2(value / (1 + safeNum(db.rates.vat) / 100)) : r2(value);
@@ -339,9 +370,17 @@ function addExtractForm(op, req = null) {
         notes: isOwner ? d.get('notes') : '', rates: db.rates, attachments: uploader?.getStaged() || [],
         createdBy: req ? req.by : isOwner ? 'owner' : me.uid, createdByName: req ? req.byName : me.name, createdAt: req ? req.at : new Date().toISOString()
       };
-      if (!isOwner) { await submitApproval('add_extract', 'extracts', id, rec, `مستخلص ${n} — ${op.name} — ${safeMoney(rec.valueExclVat)}`); return; }
+      if (!isOwner) {
+        await submitApproval('add_extract', 'extracts', id, rec, `مستخلص ${n} — ${op.name} — ${safeMoney(rec.valueExclVat)}`, req);
+        if (!live) await trashUnused(uploader?.getRemoved() || []);
+        return;
+      }
       Object.assign(rec, readFees(d));
+      /* لو غيرت الرقم أو النوع وإنت بتراجع، اسم الملف يتغير */
+      if (req && fileBase_('extract', rec) !== fileBase_('extract', p))
+        rec.attachments = await Promise.all(rec.attachments.map(async a => ({ ...a, name: (await renameFile(a.url, fileBase_(a.kind, rec))) || a.name })));
       await save('extracts', rec);
+      await trashUnused(uploader?.getRemoved() || [], req?.id);
       if (req) await save('requests', { ...req, status: 'approved', reviewedAt: new Date().toISOString() });
       await addLog(req ? 'اعتماد طلب' : 'إضافة مستخلص', `${op.name} — ${safeExtLabel(rec)} — ${safeMoney(rec.valueExclVat)}`);
     },
@@ -349,7 +388,7 @@ function addExtractForm(op, req = null) {
       f.initialStaged = p.attachments || [];
       uploader = bindInstantUploads(f, kind => {
         const n = f.elements.num.value.trim();
-        return n ? { folder: [op.name, safeExtLabel({ num: n, type: f.elements.type.value })], base: folderBase[kind] } : 'اكتب رقم المستخلص الأول.';
+        return n ? { folder: [op.name], base: fileBase_(kind, { num: n, type: f.elements.type.value }) } : 'اكتب رقم المستخلص الأول.';
       });
       if (isOwner) bindFeeMode(f);
     }
@@ -408,10 +447,11 @@ function editExtractForm(e) {
         return;
       }
       await save('extracts', rec);
+      await trashUnused([...(e.attachments || []).filter((_, i) => d.has('del_' + i)).map(a => a.url), ...(uploader?.getRemoved() || [])]);
       await addLog('تحديث مستخلص', `${op.name} — ${safeExtLabel(rec)} — ${safeExtractStatus(rec).text}`);
     },
     f => {
-      uploader = bindInstantUploads(f, kind => ({ folder: [op.name, safeExtLabel(e)], base: folderBase[kind] }));
+      uploader = bindInstantUploads(f, kind => ({ folder: [op.name], base: fileBase_(kind, e) }));
       if (me.owner) bindFeeMode(f);
       bindStepOrder(f, [...iSteps.slice(1).map((_, i) => ['i' + (i + 1), 'i' + i]), ['l0', 'i1'], ...lSteps.slice(1).map((_, i) => ['l' + (i + 1), 'l' + i]), ['cert', 'i5']]);
     }
@@ -423,6 +463,19 @@ const openLines = () => { const s = safeStatement(db, 'all'); return [...s.items
 const linesHtml = lines => lines.map((i, n) => `<div class="pay-line bg-low rounded p-2" data-op="${esc(i.opId)}">
   <label class="flex items-center gap-2"><input type="checkbox" name="pick_${n}" data-n="${n}"><span><b>${esc(i.opName)}</b> — ${esc(i.label)} ${i.waiting ? '<span class="chip bg-warning text-on-warning">لسه مخلصش</span>' : ''}<span class="block text-xs text-secondary">باقي ${safeMoney(i.remaining)}</span></span></label>
   <input class="ctl" type="number" step="0.01" min="0" name="amt_${n}" data-n="${n}" placeholder="المبلغ" disabled></div>`).join('') || '<div class="text-muted text-sm">مفيش مستخلصات مفتوحة.</div>';
+/* يوزع المبلغ على اللي خلص بالترتيب */
+function autoSplit(lines, total, taken = []) {
+  const out = taken.map(a => ({ ...a }));
+  let left = r2(total - out.reduce((t, a) => t + a.amount, 0));
+  for (const l of lines) {
+    if (left <= 0.009 || l.waiting) continue;
+    const had = out.find(a => a.itemId === l.id), take = r2(Math.min(left, l.remaining - (had?.amount || 0)));
+    if (take <= 0.009) continue;
+    if (had) had.amount = r2(had.amount + take); else out.push({ itemId: l.id, amount: take });
+    left = r2(left - take);
+  }
+  return out;
+}
 /* لما تعلّم على مستخلص ياخد من الفلوس اللي فاضلة، وتقدر تغيّر المبلغ */
 function bindLines(f, lines, total) {
   const summary = $('#pay-summary', f);
@@ -436,8 +489,15 @@ function bindLines(f, lines, total) {
     }
     show();
   });
-  f.addEventListener('input', show); show();
+  f.addEventListener('input', show);
+  $('[data-auto]', f)?.addEventListener('click', () => {
+    const done = new Map(autoSplit(lines, total()).map(a => [a.itemId, a.amount]));
+    lines.forEach((l, n) => { const v = done.get(l.id); f.elements['pick_' + n].checked = !!v; f.elements['amt_' + n].disabled = !v; f.elements['amt_' + n].value = v || ''; });
+    show();
+  });
+  show();
 }
+const autoBtn = '<button type="button" class="btn btn-o" data-auto>وزّع تلقائي على اللي خلص</button>';
 function readLines(d, lines, total) {
   const out = [];
   for (const [n, line] of lines.entries()) {
@@ -455,11 +515,15 @@ function paymentForm() {
   form('تسجيل دفعة',
     grid(F('amount', 'المبلغ المحصّل', '', 'number', 'required min="0.01" step="0.01"') + F('date', 'التاريخ', today(), 'date', 'required') + F('note', 'طريقة الدفع / ملاحظة')) +
     S('op', 'الدفعة دي تبع', [['bulk', 'حساب مجمع'], ...db.ops.map(o => [o.id, o.name])], scope === 'all' ? 'bulk' : scope) +
-    `<b>تتحسب على أنهي مستخلص؟</b><div class="text-xs text-secondary">لو ما اخترتش، الفلوس تفضل رصيد ومش بتصفّر حاجة.</div>${linesHtml(lines)}<div id="pay-summary" class="text-xs bg-low rounded p-2 flex flex-wrap gap-3"></div>`,
+    `<b>تتحسب على أنهي مستخلص؟</b><div class="text-xs text-secondary">اختار المستخلصات، أو دوس التوزيع التلقائي.</div>${autoBtn}${linesHtml(lines)}<div id="pay-summary" class="text-xs bg-low rounded p-2 flex flex-wrap gap-3"></div>`,
     async d => {
       const amount = r2(safeNum(d.get('amount'))), r = readLines(d, lines, amount);
       if (r.error) return r.error;
-      await save('payments', { id: uid('pay'), opId: d.get('op'), amount, date: d.get('date'), note: d.get('note') || 'دفعة محصّلة', allocations: r.list });
+      let allocations = r.list;
+      const op = d.get('op'), mine = lines.filter(l => op === 'bulk' || l.opId === op), full = autoSplit(mine, amount, allocations);
+      const extra = r2(full.reduce((t, a) => t + a.amount, 0) - allocations.reduce((t, a) => t + a.amount, 0));
+      if (extra > 0.009 && await confirmBox(`فيه ${safeMoney(extra)} لسه ما اتوزعش، وفيه شغل خلص عليه فلوس. أوزعها عليه؟`, 'أيوه وزّعها')) allocations = full;
+      await save('payments', { id: uid('pay'), opId: op, amount, date: d.get('date'), note: d.get('note') || 'دفعة محصّلة', allocations });
       await addLog('تسجيل دفعة', `${safeMoney(amount)} ج.م`);
     },
     f => {
@@ -477,7 +541,7 @@ function settleCredit() {
   const total = r2(safeStatement(db, 'all').unallocated);
   if (total <= 0.009) return toast('مفيش رصيد زيادة.');
   const lines = openLines();
-  form(`توزيع الرصيد (${safeMoney(total)})`, `${linesHtml(lines)}<div id="pay-summary" class="text-xs bg-low rounded p-2 flex flex-wrap gap-3"></div>`,
+  form(`توزيع الرصيد (${safeMoney(total)})`, `${autoBtn}${linesHtml(lines)}<div id="pay-summary" class="text-xs bg-low rounded p-2 flex flex-wrap gap-3"></div>`,
     async d => {
       const r = readLines(d, lines, total);
       if (r.error) return r.error;
@@ -495,6 +559,30 @@ function settleCredit() {
       await addLog('توزيع رصيد', `${safeMoney(r.list.reduce((t, a) => t + a.amount, 0))} ج.م`);
     },
     f => bindLines(f, lines, () => total)
+  );
+}
+
+/* نقل فلوس دفعة من مستخلص لمستخلص */
+function editAlloc(id) {
+  const p = db.payments.find(x => x.id === id), mine = new Map();
+  (p.allocations || []).forEach(a => mine.set(a.itemId, r2((mine.get(a.itemId) || 0) + safeNum(a.amount))));
+  const all = safeStatement(db, 'all'), by = new Map();
+  [...all.items, ...all.pending.map(i => ({ ...i, waiting: true }))].forEach(i => {
+    const x = by.get(i.id);
+    if (x) x.remaining = r2(x.remaining + i.remaining); else by.set(i.id, { ...i, remaining: r2(i.remaining + (mine.get(i.id) || 0)) });
+  });
+  const lines = [...by.values()].filter(l => l.remaining > 0.009 || mine.has(l.id));
+  form(`توزيع دفعة ${safeMoney(p.amount)}`, `${linesHtml(lines)}<div id="pay-summary" class="text-xs bg-low rounded p-2 flex flex-wrap gap-3"></div>`,
+    async d => {
+      const r = readLines(d, lines, safeNum(p.amount));
+      if (r.error) return r.error;
+      await save('payments', { ...p, allocations: r.list });
+      await addLog('تعديل توزيع دفعة', `${safeMoney(p.amount)} ج.م`);
+    },
+    f => {
+      lines.forEach((l, n) => { const v = mine.get(l.id); if (!v) return; f.elements['pick_' + n].checked = true; f.elements['amt_' + n].disabled = false; f.elements['amt_' + n].value = v; });
+      bindLines(f, lines, () => safeNum(p.amount));
+    }
   );
 }
 
@@ -543,7 +631,7 @@ function statementForm(st) {
   );
 }
 
-const PERMS = [['addExtract', 'يضيف مستخلص'], ['addOp', 'يفتح عملية'], ['edit', 'يعدل المستخلصات والمراحل'], ['manage', 'العمليات والدفعات والفواتير'], ['viewIns', 'يشوف كشف التأمينات']];
+const PERMS = [['addExtract', 'يضيف مستخلص'], ['addOp', 'يفتح عملية'], ['edit', 'يعدل المستخلصات والمراحل'], ['manage', 'العمليات والدفعات والفواتير'], ['viewIns', 'يشوف كشف التأمينات'], ['viewArchive', 'يشوف أرشيف العمليات']];
 function userForm(u) {
   const p = u?.perms || { addExtract: true };
   form(u ? 'صلاحيات ' + esc(u.name) : 'حساب جديد',
@@ -602,13 +690,15 @@ function accView() {
   const rows = list => list.map(i => `<tr><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${safeMoney(i.amount)}</td><td class="num">${safeMoney(i.paid)}</td><td class="num">${safeMoney(i.remaining)}</td></tr>`);
   const docs = type => db.invoices.filter(i => (i.type === 'statement') === (type === 'statement'));
   const docRows = type => docs(type).map(i => `<tr><td>${esc(i.no)}</td><td class="num">${esc(dmy(i.date))}</td><td class="num">${type === 'statement' ? balanceLabel(i.balance) + ': ' + safeMoney(Math.abs(i.balance)) : safeMoney(i.total)}</td><td>${i.visible ? 'ظاهر' : 'مخفي'}</td><td class="whitespace-nowrap">${btn('print-inv', '🖨 طباعة', i.id)} ${can('manage') ? btn('edit-inv', 'تعديل', i.id) + ' ' + btn('toggle-inv', i.visible ? 'إخفاء' : 'إظهار', i.id) + ' ' + btn('del-inv', 'حذف', i.id, 'btn-d') : ''}</td></tr>`);
+  const free = scope === 'all' ? 0 : safeStatement(db, 'all').unallocated;
+  const freeNote = free > 0.009 && s.balance > 0 ? `<div class="bg-info text-on-info rounded p-2 mb-3">فيه رصيد <b>${safeMoney(free)}</b> لسه ما اتوزعش. لو اتحسب على العملية دي الباقي يبقا <b>${safeMoney(Math.max(0, r2(s.balance - free)))}</b> — دوس «توزيع الرصيد» من الحساب المجمع.</div>` : '';
   return head('كشف الحساب والفواتير') + `<div class="flex gap-2 flex-wrap mb-3"><select id="scope" class="ctl !pl-8"><option value="all">حساب مجمع للكل</option>${db.ops.map(o => `<option value="${esc(o.id)}" ${o.id === scope ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select>
     ${can('manage') ? btn('pay', 'تسجيل دفعة', '', 'btn-t') + (s.unallocated > 0.009 ? btn('settle', 'توزيع الرصيد') : '') + btn('invoice', 'إصدار فاتورة', '', '') + btn('statement', 'كشف حساب عن مدة') : ''}${btn('print-st', '🖨 طباعة')}</div>
   <div class="grid md:grid-cols-3 gap-3 mb-3">${stat('الشغل اللي مخلصش', s.pendingTotal)}${stat('اللي اندفع', s.paid, 'text-secondary')}${stat(balanceLabel(s.balance), Math.abs(s.balance), 'text-primary')}</div>
-  ${extraNote}
+  ${extraNote}${freeNote}
   <h2 class="font-head font-semibold my-2">لسه مخلصش</h2><div class="card !p-0 mb-3">${table(['العملية', 'البند', 'المبلغ', 'اندفع منه', 'الباقي'], rows(s.pending), 'مفيش.')}</div>
   <h2 class="font-head font-semibold my-2">خلص</h2><div class="card !p-0 mb-3">${table(['العملية', 'البند', 'المبلغ', 'اندفع منه', 'الباقي'], rows(s.items), 'مفيش.')}</div>
-  <h2 class="font-head font-semibold my-2">الدفعات</h2><div class="card !p-0 mb-3">${table(['التاريخ', 'ملاحظة', 'المبلغ', ''], s.payments.map(p => `<tr><td class="num">${esc(dmy(p.date))}</td><td>${esc(p.note)}</td><td class="num">${safeMoney(p.amount)}</td><td>${can('manage') && !p.shared ? btn('del-pay', 'حذف', p.id, 'btn-d') : ''}</td></tr>`), 'لا توجد دفعات.')}</div>
+  <h2 class="font-head font-semibold my-2">الدفعات</h2><div class="card !p-0 mb-3">${table(['التاريخ', 'ملاحظة', 'راحت فين', 'المبلغ', ''], s.payments.map(p => `<tr><td class="num">${esc(dmy(p.date))}</td><td>${esc(p.note)}</td><td class="text-xs">${esc(p.to || '—')}</td><td class="num">${safeMoney(p.amount)}</td><td>${can('manage') ? btn('alloc', 'تعديل التوزيع', p.id) : ''} ${can('manage') && !p.shared ? btn('del-pay', 'حذف', p.id, 'btn-d') : ''}</td></tr>`), 'لا توجد دفعات.')}</div>
   <h2 class="font-head font-semibold my-2">الفواتير</h2><div class="card !p-0 mb-3">${table(['الفاتورة', 'التاريخ', 'الإجمالي', 'الفرونت', ''], docRows('invoice'), 'لا توجد فواتير.')}</div>
   <h2 class="font-head font-semibold my-2">كشوف الحساب</h2><div class="card !p-0">${table(['الكشف', 'التاريخ', 'الرصيد', 'الفرونت', ''], docRows('statement'), 'لا توجد كشوف.')}</div>`;
 }
@@ -631,19 +721,25 @@ function insView() {
 const logKey = l => new Date(l.at).toLocaleDateString('en-CA');
 const logRows = () => {
   const lc = db.logConfig || { mode: 'all', users: [] };
-  return db.log.filter(l => (me.owner || lc.mode !== 'selected' || (lc.users || []).includes(l.by)) && (!logPick || logKey(l).startsWith(logPick)));
+  return db.log.filter(l => {
+    if (!me.owner && lc.mode === 'selected' && !(lc.users || []).includes(l.by)) return false;
+    if (logMode === 'all') return true;
+    const k = logKey(l);
+    if (logMode === 'range') return (!logA || k >= logA) && (!logB || k <= logB);
+    return !logA || k.startsWith(logA);
+  });
 };
 function logView() {
-  const keys = db.log.map(logKey);
-  const pick = (label, len, fmt) => {
-    const vals = [...new Set(keys.map(k => k.slice(0, len)))].sort().reverse();
-    return `<select class="ctl !pl-8" data-log-pick><option value="">${label}</option>${vals.map(v => `<option value="${v}" ${v === logPick ? 'selected' : ''}>${fmt(v)}</option>`).join('')}</select>`;
-  };
+  const inp = (id, type, v, extra = '') => `<input id="${id}" class="ctl" type="${type}" value="${esc(v)}" ${extra}>`;
+  const years = [...new Set(db.log.map(l => logKey(l).slice(0, 4)))].sort().reverse();
+  const pickers = logMode === 'day' ? inp('log-a', 'date', logA) : logMode === 'month' ? inp('log-a', 'month', logA)
+    : logMode === 'year' ? `<select id="log-a" class="ctl !pl-8"><option value="">اختار السنة</option>${years.map(y => `<option ${y === logA ? 'selected' : ''}>${y}</option>`).join('')}</select>`
+    : logMode === 'range' ? `<label class="flex items-center gap-1">من ${inp('log-a', 'date', logA)}</label><label class="flex items-center gap-1">إلى ${inp('log-b', 'date', logB)}</label>` : '';
   const rows = logRows().slice(0, 500);
   return head('سجل النشاط') +
     `<div class="flex gap-2 flex-wrap mb-3 items-center">
-      ${pick('اختار يوم', 10, v => v.split('-').reverse().join('/'))}${pick('اختار شهر', 7, v => v.split('-').reverse().join('/'))}${pick('اختار سنة', 4, v => v)}
-      ${btn('log-all', 'الكل')}
+      <select id="log-mode" class="ctl !pl-8">${[['all', 'الكل'], ['day', 'يوم'], ['month', 'شهر'], ['year', 'سنة'], ['range', 'مدة محددة']].map(([v, t]) => `<option value="${v}" ${v === logMode ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      ${pickers}
       ${me.owner ? btn('log-check', 'تحديد كل المعروض') + btn('del-log-picked', 'حذف المحدد', '', 'btn-d') + btn('log-access', 'صلاحية السجل') : ''}
     </div>
     <div class="card !p-0">${table([...(me.owner ? ['تحديد'] : []), 'المستخدم', 'الإجراء', 'التفاصيل', 'الوقت'], rows.map(l => `<tr>${me.owner ? `<td><input type="checkbox" class="log-pick" value="${esc(l.id)}"></td>` : ''}<td>${esc(l.byName)}</td><td>${esc(l.action)}</td><td>${esc(l.target)}</td><td class="num">${esc(dmy(logKey(l)))} ${new Date(l.at).toLocaleTimeString('en-GB')}</td></tr>`))}</div>`;
@@ -655,9 +751,70 @@ function approvalsView() {
 }
 
 function myRequestsView() {
-  const list = myRequests();
+  const all = myRequests(), list = all.filter(r => !r.hidden), hidden = all.filter(r => r.hidden);
   const stChip = s => s === 'approved' ? chip({ text: 'تم الاعتماد', tone: 'success' }) : s === 'rejected' ? chip({ text: 'مرفوض', tone: 'error' }) : chip({ text: 'قيد الانتظار', tone: 'warning' });
-  return head('طلباتي') + `<div class="card !p-0">${table(['الطلب', 'التاريخ', 'الحالة', ''], list.map(r => `<tr><td>${esc(r.summary)}${fileLinks(r.payload?.attachments || r.payload?.docFiles)}</td><td class="num">${esc(dmy(r.at.slice(0, 10)))}</td><td>${stChip(r.status)}</td><td>${btn('cancel-req', r.status === 'pending' ? 'إلغاء الطلب' : 'مسح', r.id, 'btn-d')}</td></tr>`), 'لا توجد طلبات.')}</div>`;
+  const what = r => `${esc(r.summary)}${r.note ? `<div class="text-xs text-error">${esc(r.note)}</div>` : ''}${fileLinks(r.payload?.attachments || r.payload?.docFiles)}`;
+  const acts = r => [
+    r.type.startsWith('add') ? btn('edit-req', 'تعديل', r.id) : '',
+    r.status !== 'approved' && !r.revision ? btn('cancel-req', r.status === 'pending' ? 'إلغاء الطلب' : 'مسح', r.id, 'btn-d') : '',
+    r.status !== 'pending' ? btn('hide-req', 'إخفاء', r.id) : ''
+  ].join(' ');
+  const hiddenBox = !hidden.length ? '' : `<div class="mt-4">${btn('toggle-hidden', (showHidden ? 'اقفل المخفية' : 'المخفية') + ` (${hidden.length})`)}</div>` + (showHidden ?
+    `<div class="flex gap-2 flex-wrap my-2">${btn('unhide-picked', 'إظهار المحدد', '', 'btn-t')}${btn('unhide-all', 'إظهار الكل')}</div><div class="card !p-0">${table(['تحديد', 'الطلب', 'الحالة'], hidden.map(r => `<tr><td><input type="checkbox" class="hid-pick" value="${esc(r.id)}"></td><td>${what(r)}</td><td>${stChip(r.status)}</td></tr>`))}</div>` : '');
+  return head('طلباتي') + (list.some(r => r.status !== 'pending') ? `<div class="mb-2">${btn('hide-done', 'إخفاء كل اللي خلص')}</div>` : '') +
+    `<div class="card !p-0">${table(['الطلب', 'التاريخ', 'الحالة', ''], list.map(r => `<tr><td>${what(r)}</td><td class="num">${esc(dmy(r.at.slice(0, 10)))}</td><td>${stChip(r.status)}</td><td>${acts(r)}</td></tr>`), 'لا توجد طلبات.')}</div>` + hiddenBox;
+}
+const hideReqs = async (ids, hidden) => { for (const id of ids) { const r = db.requests.find(x => x.id === id); if (r) await save('requests', { ...r, hidden }); } };
+
+/* تعديل على طلب متوافق عليه: المالك يراجع، وبيتطبق على بيانات الموظف بس */
+function reviewRevision(r) {
+  const isExt = r.type === 'add_extract', cur = (isExt ? db.extracts : db.ops).find(x => x.id === r.targetId), p = r.payload;
+  if (!cur) return toast('السجل الأصلي اتمسح.');
+  const keys = isExt ? [['num', 'الرقم'], ['type', 'النوع'], ['valueExclVat', 'القيمة بدون ضريبة'], ['startDate', 'بداية الأعمال'], ['endDate', 'نهاية الأعمال'], ['knownDate', 'تاريخ العلم']]
+    : [['name', 'الاسم'], ['location', 'المكان'], ['fileNote', 'ملاحظات الملف'], ['notes', 'ملاحظات داخلية']];
+  const changes = keys.filter(([k]) => String(cur[k] ?? '') !== String(p[k] ?? '')).map(([k, t]) => `<tr><td>${t}</td><td>${esc(cur[k] || '—')}</td><td><b>${esc(p[k] || '—')}</b></td></tr>`);
+  const col = isExt ? 'attachments' : 'docFiles';
+  form(`تعديل من ${esc(r.byName)}`, table(['البيان', 'القديم', 'الجديد'], changes, 'مفيش تغيير في البيانات.') + '<b>المرفقات بعد التعديل</b>' + (fileLinks(p[col]) || '<div class="text-muted">مفيش.</div>'),
+    async () => {
+      const next = { ...cur };
+      keys.forEach(([k]) => { next[k] = p[k] ?? ''; });
+      if (isExt) next.valueMode = p.valueMode;
+      const old = cur[col] || [];
+      next[col] = isExt ? [...old.filter(a => a.kind !== 'extract'), ...(p[col] || [])] : p[col] || [];
+      await save(isExt ? 'extracts' : 'ops', next);
+      await save('requests', { ...r, status: 'approved', note: '', reviewedAt: new Date().toISOString() });
+      await trashUnused(old.map(a => a.url), r.id);
+      await addLog('اعتماد تعديل', r.summary);
+    });
+}
+
+/* ---------- النسخ الاحتياطي ---------- */
+const BACKUP = [['ops', 'العمليات'], ['extracts', 'المستخلصات'], ['payments', 'الدفعات'], ['invoices', 'الفواتير وكشوف الحساب'], ['requests', 'الطلبات'], ['users', 'المستخدمين وصلاحياتهم'], ['log', 'سجل النشاط'], ['settings', 'النسب والإعدادات']];
+const backupView = () => head('النسخ الاحتياطي') + `<div class="card flex flex-col gap-2 mb-3"><b>تصدير نسخة</b>${BACKUP.map(([k, t]) => `<label class="flex items-center gap-2"><input type="checkbox" class="bk" value="${k}" checked> ${t} ${k === 'settings' ? '' : `<span class="text-muted">(${db[k].length})</span>`}</label>`).join('')}<div>${btn('export', 'تصدير', '', '')}</div></div>
+  <div class="card flex flex-col gap-2"><b>استرجاع نسخة</b><div class="text-xs text-secondary">اختار ملف النسخة. اللي فيه هيرجع زي ما كان، واللي مش فيه مش هيتمسح. ملفات الدرايف مش جوه النسخة.</div><input type="file" id="import-file" accept=".json,application/json"></div>`;
+function exportBackup() {
+  const picked = $$('.bk:checked', view).map(c => c.value);
+  if (!picked.length) return toast('اختار حاجة تتصدّر.');
+  const data = {};
+  picked.forEach(k => { if (k === 'settings') { data.rates = db.rates; data.logConfig = db.logConfig; } else data[k] = db[k]; });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify({ app: 'mizaniya', at: new Date().toISOString(), data }, null, 1)], { type: 'application/json' }));
+  a.download = `mizaniya-backup-${today()}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+async function importBackup(file) {
+  let b;
+  try { b = JSON.parse(await file.text()); } catch { return toast('الملف مش سليم.'); }
+  if (b?.app !== 'mizaniya' || !b.data) return toast('ده مش ملف نسخة من الميزانية.');
+  const cols = BACKUP.map(([k]) => k).filter(k => k !== 'settings' && Array.isArray(b.data[k]));
+  const count = cols.reduce((t, k) => t + b.data[k].length, 0);
+  if (!await confirmBox(`هيتم استرجاع ${count} سجل من نسخة ${dmy(String(b.at).slice(0, 10))}. أكمل؟`, 'استرجاع')) return;
+  for (const k of cols) for (const x of b.data[k]) if (x?.id) await save(k, x);
+  if (b.data.rates) await saveRates(b.data.rates);
+  if (b.data.logConfig) { await save('logConfig', { ...b.data.logConfig, id: 'logConfig' }); db.logConfig = b.data.logConfig; }
+  await addLog('استرجاع نسخة', `${count} سجل`);
+  render(); toast('النسخة رجعت.');
 }
 
 const usersView = () => head('المستخدمين والصلاحيات') + `<div class="mb-3">${btn('new-user', '+ إنشاء حساب', '', '')}</div><div class="card !p-0">${table(['الاسم', 'اسم الدخول', 'الوظيفة', 'الصلاحيات', ''], db.users.map(u => `<tr><td>${esc(u.name)} ${u.disabled ? '<span class="chip bg-warning">موقوف</span>' : ''}</td><td class="num">${esc(u.username)}</td><td>${esc(u.job)}</td><td>${PERMS.filter(([k]) => u.perms?.[k]).map(([, t]) => t).join('، ') || 'فرجة بس'}</td><td>${btn('edit-user', 'تعديل', u.id)}</td></tr>`), 'اضغط "إنشاء حساب".')}</div>`;
@@ -668,7 +825,7 @@ function render() {
   if (!TABS().some(([k]) => k === tab)) tab = 'ops';
   $('#who').innerHTML = `<b>${esc(me.name)}</b><div class="text-secondary">${me.owner ? 'المالك — كل الصلاحيات' : esc(me.job)}</div>`;
   $('#nav').innerHTML = TABS().map(([k, t]) => `<button class="nav ${k === tab ? 'on' : ''}" data-tab="${k}">${t}</button>`).join('');
-  view.innerHTML = { ops: () => opsView(false), arch: () => opsView(true), acc: accView, ins: insView, log: logView, approvals: approvalsView, 'my-reqs': myRequestsView, users: usersView }[tab]();
+  view.innerHTML = { backup: backupView, ops: () => opsView(false), arch: () => opsView(true), acc: accView, ins: insView, log: logView, approvals: approvalsView, 'my-reqs': myRequestsView, users: usersView }[tab]();
 }
 
 const ask = m => confirmBox(m);
@@ -676,14 +833,40 @@ const setArchived = async (id, on) => { const o = opById(id); await save('ops', 
 const ACTIONS = {
   pick: id => { opId = id; render(); },
   'new-op': () => opForm(), 'edit-op': id => opForm(opById(id)), rates: ratesForm,
-  'del-op': async id => { const o = opById(id); if (!await ask(`تمسح "${o.name}" وكل مستخلصاتها؟`)) return; for (const e of db.extracts.filter(e => e.opId === id)) await remove('extracts', e.id); await remove('ops', id); await addLog('حذف عملية', o.name); },
+  export: exportBackup, alloc: editAlloc,
+  'edit-req': id => {
+    const r = db.requests.find(x => x.id === id);
+    const revision = r.revision || r.status === 'approved';
+    if (r.type === 'add_extract') { const op = opById(r.payload.opId); return op ? addExtractForm(op, r) : toast('العملية اتمسحت.'); }
+    const live = revision ? opById(r.targetId) : null;
+    if (revision && !live) return toast('العملية اتمسحت.');
+    return opForm(live ? { ...r.payload, ...live } : r.payload, r);
+  },
+  'hide-req': id => hideReqs([id], true), 'hide-done': () => hideReqs(myRequests().filter(r => !r.hidden && r.status !== 'pending').map(r => r.id), true),
+  'toggle-hidden': () => { showHidden = !showHidden; render(); },
+  'unhide-picked': () => { const ids = $$('.hid-pick:checked', view).map(c => c.value); return ids.length ? hideReqs(ids, false) : toast('علّم على الطلبات الأول.'); },
+  'unhide-all': () => hideReqs(myRequests().filter(r => r.hidden).map(r => r.id), false),
+  'del-op': async id => {
+    const o = opById(id), ext = db.extracts.filter(e => e.opId === id);
+    if (ext.length) return info(`مينفعش تمسح "${o.name}" لأن عليها ${ext.length} مستخلص. امسح المستخلصات الأول، أو أرشفها.`);
+    const why = blockers(['file:' + id]);
+    if (db.payments.some(p => p.opId === id)) why.push('دفعات متسجلة على العملية (امسحها الأول)');
+    if (why.length) return info(`مينفعش تمسح "${o.name}" لأن عليها: ${why.join(' ، ')}`);
+    if (!await confirmBox(`تمسح "${o.name}"؟ ملفاتها هتروح سلة مهملات الدرايف.`, 'مسح')) return;
+    await remove('ops', id); await trashUnused(urlsOf(o)); await addLog('حذف عملية', o.name);
+  },
   'new-ext': id => addExtractForm(opById(id)),
   'edit-ext': id => editExtractForm(db.extracts.find(e => e.id === id)),
-  'del-ext': async id => { const e = db.extracts.find(x => x.id === id); if (!await ask('تمسح المستخلص ده؟')) return; await remove('extracts', id); await addLog('حذف مستخلص', `${opById(e.opId)?.name} — ${safeExtLabel(e)}`); },
+  'del-ext': async id => {
+    const e = db.extracts.find(x => x.id === id), why = blockers([id]);
+    if (why.length) return info(`مينفعش تمسح المستخلص لأن عليه: ${why.join(' ، ')}`);
+    if (!await confirmBox('تمسح المستخلص ده؟ ملفاته هتروح سلة مهملات الدرايف.', 'مسح')) return;
+    await remove('extracts', id); await trashUnused(urlsOf(e)); await addLog('حذف مستخلص', `${opById(e.opId)?.name} — ${safeExtLabel(e)}`);
+  },
   pay: paymentForm, settle: settleCredit, invoice: () => invoiceForm(), statement: () => statementForm(),
   'edit-inv': id => { const i = db.invoices.find(x => x.id === id); return i.type === 'statement' ? statementForm(i) : invoiceForm(i); },
   archive: id => setArchived(id, true), unarchive: id => setArchived(id, false),
-  'cancel-req': async id => { if (!await ask('تلغي الطلب ده؟')) return; await remove('requests', id); },
+  'cancel-req': async id => { const r = db.requests.find(x => x.id === id); if (!await ask('تمسح الطلب ده ومرفقاته؟')) return; await remove('requests', id); await trashUnused(urlsOf(r.payload), id); },
   'del-pay': async id => { if (!await ask('تمسح الدفعة؟')) return; await remove('payments', id); await addLog('حذف دفعة', ''); },
   'print-st': () => printStatement(scope === 'all' ? 'حساب مجمع' : (opById(scope)?.name || 'كشف حساب'), safeStatement(db, scope)),
   'print-inv': id => printInvoice(db.invoices.find(i => i.id === id)),
@@ -691,7 +874,6 @@ const ACTIONS = {
   'del-inv': async id => { if (!await ask('تمسح الفاتورة؟')) return; await remove('invoices', id); await addLog('حذف فاتورة', ''); },
   'new-user': () => userForm(), 'edit-user': id => userForm(db.users.find(u => u.id === id)),
   'log-access': logAccessForm,
-  'log-all': () => { logPick = ''; render(); },
   'log-check': () => { const all = $$('.log-pick', view), on = all.every(c => c.checked); all.forEach(c => { c.checked = !on; }); },
   'del-log-picked': async () => {
     const ids = $$('.log-pick:checked', view).map(c => c.value);
@@ -702,6 +884,7 @@ const ACTIONS = {
   'approve-req': async id => {
     const r = (db.requests || []).find(x => x.id === id);
     if (!r) return;
+    if (r.revision) return reviewRevision(r);
     if (r.type === 'add_extract') { const op = opById(r.payload.opId); if (!op) return toast('العملية اتمسحت.'); return addExtractForm(op, r); }
     if (r.type === 'add_op') return opForm(r.payload, r);
     await save(r.targetCol, r.payload);
@@ -711,14 +894,18 @@ const ACTIONS = {
   'reject-req': async id => {
     const r = (db.requests || []).find(x => x.id === id);
     if (!r) return;
-    await save('requests', { ...r, status: 'rejected', reviewedAt: new Date().toISOString() });
+    /* رفض تعديل: الطلب الأصلي يفضل متوافق عليه */
+    await save('requests', { ...r, status: r.revision ? 'approved' : 'rejected', note: r.revision ? 'التعديل الأخير اترفض.' : '', reviewedAt: new Date().toISOString() });
     await addLog('رفض طلب', r.summary);
   }
 };
 view.addEventListener('click', async ev => { const b = ev.target.closest('[data-act]'); if (!b) return; try { await ACTIONS[b.dataset.act](b.dataset.id); } catch (e) { toast(e.code === 'permission-denied' ? 'مالكش صلاحية.' : e.message); } });
 view.addEventListener('change', ev => {
   if (ev.target.id === 'scope') { scope = ev.target.value; render(); }
-  if (ev.target.matches('[data-log-pick]')) { logPick = ev.target.value; render(); }
+  if (ev.target.id === 'import-file' && ev.target.files[0]) importBackup(ev.target.files[0]);
+  if (ev.target.id === 'log-mode') { logMode = ev.target.value; logA = logB = ''; render(); }
+  if (ev.target.id === 'log-a') { logA = ev.target.value; render(); }
+  if (ev.target.id === 'log-b') { logB = ev.target.value; render(); }
 });
 $('#nav').addEventListener('click', ev => { const b = ev.target.closest('[data-tab]'); if (b) { tab = b.dataset.tab; render(); } });
 $('#login-form').addEventListener('submit', async ev => { ev.preventDefault(); const f = ev.target; $('#login-err').textContent = ''; try { await login(f.user.value, f.pass.value); f.reset(); } catch { $('#login-err').textContent = 'اسم المستخدم أو كلمة المرور غلط.'; } });
@@ -732,4 +919,8 @@ $('#pw').onclick = () => form('حسابي',
     render();
   });
 $('#demo').hidden = !DEMO;
-init({ change: render, needAuth: true });
+let checked = false;
+init({ change: () => {
+  render();
+  if (me?.owner && !checked) { checked = true; scriptIsNew().then(ok => { if (ok) return; const box = $('#err'); box.hidden = false; box.textContent = 'Apps Script المنشور لسه النسخة القديمة: ترتيب ومسح ملفات الدرايف مش هيشتغلوا غير لما تعمل Deploy لنسخة جديدة.'; }); }
+}, needAuth: true });
