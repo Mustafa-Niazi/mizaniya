@@ -30,8 +30,10 @@ function opFee(op) {
   if (!op) return 0;
   return op.pricingMode === 'combined' ? num(op.priceCombined) : num(op.priceIns) + num(op.priceLabor);
 }
+/* أتعاب فتح الملف: بتتحسب من أول ما الورق يبقى معايا، و"تخلص" لما الملف يتفتح */
 function fileFee(op) {
-  if (!op || op.hasFileFee === false || !(op.fileSteps && op.fileSteps.opened && op.fileSteps.opened.done)) return 0;
+  var st = (op && op.fileSteps) || {};
+  if (!op || op.hasFileFee === false || !((st.docs && st.docs.done) || (st.opened && st.opened.done))) return 0;
   return op.pricingMode === 'combined' ? num(op.priceCombined) : num(op.priceIns);
 }
 function stepDone(arr, i) { return !!(arr && arr[i] && arr[i].done); }
@@ -167,20 +169,25 @@ function statement(db, opId, defer) {
     });
   });
 
+  var partsBy = {};
+  allPayments.slice().sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); }).forEach(function (p) {
+    (p.allocations || []).forEach(function (a) { if (a && num(a.amount) > 0) (partsBy[a.itemId] = partsBy[a.itemId] || []).push({ date: p.date, amount: r2Calc(a.amount) }); });
+  });
   var items = [], pending = [], inScope = {};
   function push(id, op, name, ready, readyKind, waiting, waitingKind, date) {
     inScope[id] = true;
     var paid = paidBy[id] || 0, cut = Math.min(ready, deferred[id] || 0);
     ready = r2Calc(ready - cut); waiting = r2Calc(waiting + cut);
-    if (ready > 0) items.push({ id: id, opId: op.id, opName: op.name, label: name + (readyKind ? ' — أتعاب ' + readyKind : ''), amount: ready, date: date,
+    if (ready > 0) items.push({ id: id, opId: op.id, opName: op.name, label: name + (readyKind ? ' — أتعاب ' + readyKind : ''), amount: ready, date: date, parts: partsBy[id] || [],
       paid: r2Calc(Math.min(paid, ready)), bulkPaid: r2Calc(Math.min(bulkBy[id] || 0, ready)), remaining: r2Calc(Math.max(0, ready - paid)) });
     var advance = r2Calc(Math.max(0, paid - ready));
-    if (waiting > 0) pending.push({ id: id, opId: op.id, opName: op.name, label: name + (waitingKind || readyKind ? ' — أتعاب ' + (waitingKind || readyKind) : ''), amount: waiting,
+    if (waiting > 0) pending.push({ id: id, opId: op.id, opName: op.name, label: name + (waitingKind || readyKind ? ' — أتعاب ' + (waitingKind || readyKind) : ''), amount: waiting, parts: ready > 0 ? [] : partsBy[id] || [],
       paid: r2Calc(Math.min(advance, waiting)), remaining: r2Calc(Math.max(0, waiting - advance)) });
   }
   ops.forEach(function (op) {
     var f = fileFee(op);
-    if (f > 0) push('file:' + op.id, op, 'رسوم فتح الملف', r2Calc(f), '', 0, '', (op.fileSteps.opened.date || ''));
+    var opened = !!(op.fileSteps && op.fileSteps.opened && op.fileSteps.opened.done);
+    if (f > 0) push('file:' + op.id, op, 'رسوم فتح الملف', opened ? r2Calc(f) : 0, '', opened ? 0 : r2Calc(f), '', (opened && op.fileSteps.opened.date) || '');
     allExtracts.filter(function (e) { return e && e.opId === op.id; }).sort(extOrder).forEach(function (e) {
       var fee = extractFee(e, op);
       push(e.id, op, extLabel(e), fee.ready, fee.readyKind, r2Calc(fee.full - fee.ready), fee.pendingKind, doneDate(e));
@@ -225,8 +232,17 @@ function periodStatement(db, opId, from, to) {
   var payments = s.payments.filter(function (p) { return inside(p.date || ''); }).sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); });
   var opening = r2Calc(total(s.items.filter(function (i) { return before(i.date || ''); })) - total(s.payments.filter(function (p) { return before(p.date || ''); })));
   return {
-    items: items.map(function (i) { return { id: i.id, opId: i.opId, opName: i.opName, label: i.label, amount: i.amount, date: i.date || '' }; }),
+    items: items.map(function (i) { return { id: i.id, opId: i.opId, opName: i.opName, label: i.label, amount: i.amount, date: i.date || '', paid: i.paid, remaining: i.remaining, parts: i.parts }; }),
     payments: payments.map(function (p) { return { date: p.date || '', note: p.note || '', amount: num(p.amount), to: p.to || '' }; }),
     opening: opening, due: total(items), paid: total(payments), balance: r2Calc(opening + total(items) - total(payments))
   };
+}
+/* دفتر الحساب: كل شغل خلص وكل دفعة بالتاريخ، والرصيد بعد كل سطر */
+function ledger(items, payments, opening) {
+  var rows = items.map(function (i) { return { date: i.date || '', order: 0, text: i.opName + ' — ' + i.label, due: num(i.amount), paid: 0 }; })
+    .concat(payments.map(function (p) { return { date: p.date || '', order: 1, text: (p.note || 'دفعة') + (p.to ? ' (' + p.to + ')' : ''), due: 0, paid: num(p.amount) }; }));
+  rows.sort(function (a, b) { return String(a.date).localeCompare(String(b.date)) || a.order - b.order; });
+  var bal = num(opening);
+  rows.forEach(function (r) { bal = r2Calc(bal + r.due - r.paid); r.balance = bal; });
+  return rows;
 }

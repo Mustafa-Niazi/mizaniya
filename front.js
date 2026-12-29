@@ -1,4 +1,4 @@
-import { init, db, DEMO, $, $$, esc, chip, empty, stat, table, head, driveUrl, ATTACH, printInvoice, printStatement, balanceLabel } from './core.js';
+import { init, db, DEMO, $, $$, esc, chip, empty, stat, table, head, driveUrl, ATTACH, printInvoice, printStatement, balanceLabel, accountHtml } from './core.js';
 
 let scope = 'all';
 const view = $('#view');
@@ -211,14 +211,10 @@ function accView() {
   const s = safeStatement(db, scope);
   const shown = db.invoices.filter(i => i.visible && (scope === 'all' || (i.type === 'statement' ? i.scope === scope : i.items.some(x => x.opId === scope))));
   const docTable = (list, key, none) => table(['الاسم', 'التاريخ', key === 'balance' ? 'الرصيد' : 'الإجمالي', ''], list.map(i => `<tr><td>${esc(i.no)}</td><td class="num">${esc(fmtDMY(i.date))}</td><td class="num">${key === 'balance' ? balanceLabel(i.balance) + ': ' + safeMoney(Math.abs(i.balance)) : safeMoney(i[key])}</td><td><button class="btn btn-o" data-print="${esc(i.id)}">🖨 طباعة</button></td></tr>`), none);
-  const rows = (list, key) => list.map(i => `<tr><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${safeMoney(i[key])}</td></tr>`);
   const free = scope === 'all' ? 0 : safeStatement(db, 'all').unallocated;
   const freeNote = free > 0.009 && s.balance > 0 ? `<div class="bg-info text-on-info rounded p-2 mb-3">فيه رصيد ${safeMoney(free)} لسه ما اتوزعش على العمليات. لو اتحسب على دي الباقي يبقا ${safeMoney(Math.max(0, Math.round((s.balance - free) * 100) / 100))}.</div>` : '';
   return head('كشف الحساب والفواتير') + `<div class="flex gap-2 mb-3 flex-wrap"><select id="scope" class="ctl !pl-8"><option value="all">كل العمليات</option>${db.ops.map(o => `<option value="${esc(o.id)}" ${o.id === scope ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select><button class="btn" data-print="statement">🖨 طباعة الكشف</button></div>
-  <div class="grid md:grid-cols-3 gap-3 mb-3">${stat('الشغل اللي مخلصش', s.pendingTotal)}${stat('اللي اندفع', s.paid, 'text-secondary')}${stat(balanceLabel(s.balance), Math.abs(s.balance), 'text-primary')}</div>
-  ${freeNote}<h2 class="font-head font-semibold my-2">لسه مخلصش</h2><div class="card !p-0 mb-3">${table(['العملية', 'البند', 'الباقي'], rows(s.pending.filter(i => i.remaining > 0.009), 'remaining'), 'مفيش.')}</div>
-  <h2 class="font-head font-semibold my-2">خلص</h2><div class="card !p-0 mb-3">${table(['العملية', 'البند', 'المبلغ'], rows(s.items, 'amount'), 'مفيش.')}</div>
-  <h2 class="font-head font-semibold my-2">الدفعات</h2><div class="card !p-0 mb-3">${table(['التاريخ', 'ملاحظة', 'راحت فين', 'المبلغ'], s.payments.map(p => `<tr><td class="num">${esc(fmtDMY(p.date))}</td><td>${esc(p.note)}</td><td class="text-xs">${esc(p.to || '—')}</td><td class="num">${safeMoney(p.amount)}</td></tr>`), 'لا توجد دفعات.')}</div>
+  ${freeNote}${accountHtml(s)}
   <h2 class="font-head font-semibold my-2">الفواتير</h2><div class="card !p-0 mb-3">${docTable(shown.filter(i => i.type !== 'statement'), 'total', 'لا توجد فواتير ظاهرة.')}</div>
   <h2 class="font-head font-semibold my-2">كشوف الحساب</h2><div class="card !p-0">${docTable(shown.filter(i => i.type === 'statement'), 'balance', 'لا توجد كشوف ظاهرة.')}</div>`;
 }

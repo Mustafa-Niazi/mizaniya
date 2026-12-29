@@ -43,6 +43,9 @@ label.off{opacity:.45}
 .pay-line input[type=number],.pay-line input.wide{width:100%}
 dialog form{overflow-x:hidden}dialog form input,dialog form select{min-width:0;max-width:100%}
 
+.step-row[hidden],[data-money][hidden],[data-track][hidden],#pct-field[hidden],#pricing-fields[hidden],label[hidden]{display:none}
+.st-title{font-weight:700;margin:16px 0 8px}
+#view .st-title+*{margin-bottom:8px}
 #print-area{display:none}
 @page{size:A4 portrait;margin:0}
 @media print{

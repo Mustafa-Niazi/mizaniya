@@ -31,11 +31,11 @@ service cloud.firestore {
           || (request.resource.data.type == 'add_op' && may('addOp'))
           || (request.resource.data.type == 'edit_extract' && may('edit'))
           || (request.resource.data.type == 'edit_op' && (may('edit') || may('manage')))));
-      /* الموظف: يخفي طلبه، أو يعدله (ويرجع للانتظار). ويمسح اللي ما اتوافقش عليه */
+      /* الموظف: يخفي طلبه أو يعدله (ويرجع للانتظار) أو يحذفه */
       allow update: if isOwner() || (staff() && resource.data.by == request.auth.uid && request.resource.data.by == request.auth.uid
         && (changed().hasOnly(['hidden'])
           || (request.resource.data.status == 'pending' && request.resource.data.type == resource.data.type && request.resource.data.byName == userDoc().name)));
-      allow delete: if isOwner() || (staff() && resource.data.by == request.auth.uid && resource.data.status != 'approved' && resource.data.get('revision', false) != true);
+      allow delete: if isOwner() || (staff() && resource.data.by == request.auth.uid);
     }
     match /users/{uid} {
       allow read: if isOwner() || (signedIn() && request.auth.uid == uid);
