@@ -213,10 +213,12 @@ function organizeFiles() {
     if (!id) return;
     try {
       var file = DriveApp.getFileById(id[0]), folder = folderFor(parts), parents = file.getParents();
-      if (parents.hasNext() && parents.next().getId() === folder.getId()) return;
+      var here = parents.hasNext() && parents.next().getId() === folder.getId();
       var ext = (file.getName().match(/\.[^.]+$/) || [''])[0];
-      file.setName(freeName(folder, clean(base), ext));
-      file.moveTo(folder);
+      var named = file.getName().replace(/( \(\d+\))?\.[^.]+$/, '') === clean(base);
+      if (here && named) return;
+      if (!named) file.setName(freeName(folder, clean(base), ext));
+      if (!here) file.moveTo(folder);
     } catch (e) { console.log(e); }
   }
   list('ops').forEach(function (o) {
@@ -227,4 +229,31 @@ function organizeFiles() {
     if (!ops[e.opId]) return;
     (e.attachments || []).forEach(function (a) { move(a, [ops[e.opId]], fileBase(a.kind, e)); });
   });
+}
+
+/* شغلها بإيدك: أي ملف في فولدرات الموقع مبقاش موجود على الموقع يروح سلة المهملات */
+function cleanDrive() {
+  var used = {}, count = 0;
+  function mark(x) {
+    ((x && x.attachments) || []).concat((x && x.docFiles) || []).forEach(function (a) {
+      var id = String(a.url || '').match(/[-\w]{25,}/);
+      if (id) { used[id[0]] = true; count++; }
+    });
+  }
+  list('ops').forEach(mark);
+  list('extracts').forEach(mark);
+  list('requests').forEach(function (r) { if (r.status === 'pending') mark(r.payload); });
+  if (!count) { console.log('مفيش ولا ملف مسجل على الموقع، فمش همسح حاجة. راجع الأول.'); return; }
+  var trashed = 0;
+  function walk(folder) {
+    var files = folder.getFiles();
+    while (files.hasNext()) { var f = files.next(); if (!used[f.getId()]) { console.log('اتمسح: ' + f.getName()); f.setTrashed(true); trashed++; } }
+    var subs = folder.getFolders();
+    while (subs.hasNext()) walk(subs.next());
+  }
+  ['الميزانية', 'مرفقات الميزانية'].forEach(function (name) {
+    var it = DriveApp.getFoldersByName(name);
+    while (it.hasNext()) walk(it.next());
+  });
+  console.log('راح سلة المهملات: ' + trashed);
 }
