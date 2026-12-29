@@ -28,7 +28,7 @@ export const balanceLabel = b => b >= 0 ? 'الباقي لمصطفى' : 'الب�
 export const attachLinks = e => (e.attachments || []).map(a => `<a class="btn btn-o" target="_blank" rel="noopener" href="${esc(driveUrl(a))}">📎 ${ATTACH[a.kind] || 'مرفق'}: ${esc(a.name)}</a>`).join(' ');
 
 /* ---------- البيانات ---------- */
-export const db = { ops: [], extracts: [], payments: [], invoices: [], users: [], log: [], requests: [], logConfig: { mode: 'all', viewers: [], users: [] }, rates: getRates() };
+export const db = { front: {}, ops: [], extracts: [], payments: [], invoices: [], users: [], log: [], requests: [], logConfig: { mode: 'all', viewers: [], users: [] }, rates: getRates() };
 export let me = null;
 export const can = k => !!me && (me.owner || !!me.perms?.[k]);
 export const canOp = id => !!me && (me.owner || !me.perms?.ops?.length || me.perms.ops.includes(id));
@@ -47,6 +47,7 @@ function demoApply() {
   for (const k of ['ops', 'extracts', 'payments', 'invoices', 'users', 'log', 'requests']) db[k] = d[k] || [];
   db.logConfig = d.logConfig || { mode: 'all', viewers: [], users: [] };
   db.rates = d.rates || getRates();
+  db.front = (d.settings || []).find(x => x.id === 'front') || {};
 }
 
 export async function init({ change, needAuth } = {}) {
@@ -91,6 +92,7 @@ export async function init({ change, needAuth } = {}) {
   );
 
   ['ops', 'extracts'].forEach(watch);
+  f.onSnapshot(f.doc(store, 'settings', 'front'), s => { db.front = s.data() || {}; onChange(); }, () => {});
   f.onSnapshot(f.doc(store, 'settings', 'rates'), s => { db.rates = s.data()?.rates || getRates(); onChange(); }, notifyReadError);
   f.onSnapshot(f.doc(store, 'settings', 'logConfig'), s => {
     if (s.exists()) db.logConfig = { mode: 'all', viewers: [], users: [], ...s.data() };
@@ -289,7 +291,7 @@ async function script(body) {
 /* هل Apps Script المنشور هو النسخة الجديدة؟ */
 export async function scriptIsNew() {
   if (DEMO || !C.uploadUrl) return true;
-  try { return (await script({ action: 'ping' })).v >= 3; } catch { return false; }
+  try { return (await script({ action: 'ping' })).v >= 4; } catch { return false; }
 }
 const fileId = url => String(url || '').match(/[-\w]{25,}/)?.[0];
 /* مسح من الدرايف (بيروح سلة المهملات) */
@@ -305,6 +307,20 @@ export async function renameFile(url, base) {
   try { const out = await script({ action: 'rename', id, base }); if (out.ok) return out.name; } catch {}
   toast('الاسم اتغير في الموقع بس ما اتغيرش في الدرايف.');
   return null;
+}
+
+/* ينقل الملف لفولدره بالاسم المطلوب */
+export async function placeFile(url, folder, base) {
+  const id = fileId(url);
+  if (DEMO || !C.uploadUrl || !id) return null;
+  try { const out = await script({ action: 'place', id, folder, base }); if (out.ok) return out.name; } catch {}
+  toast('الملف اترفع بس ما اتسماش أو ما اتنقلش في الدرايف.');
+  return null;
+}
+export async function folderAction(action, name, to) {
+  if (DEMO || !C.uploadUrl) return;
+  try { if ((await script({ action, name, to })).ok) return; } catch {}
+  toast('فولدر الدرايف ما اتحدثش.');
 }
 
 /* رسالة صغيرة بدل alert */
@@ -344,38 +360,87 @@ function statusOf(i) {
   if (paid > 0.009) return '<span class="chip bg-warning text-on-warning">اندفع جزء</span>';
   return '<span class="chip bg-low">ما اندفعش</span>';
 }
-/* قائمة شغل متجمعة بالعملية */
-function workList(title, total, list) {
-  const ops = [...new Set(list.map(i => i.opName))];
-  const row = i => `<div class="acc-row"><div class="flex justify-between gap-3"><span>${esc(i.label)}</span><b class="num">${fmtMoney(i.amount)}</b></div>
-    <div class="flex gap-2 flex-wrap items-center text-xs text-muted">${i.date ? `<span>خلص يوم ${d_(i.date)}</span>` : ''}${statusOf(i)}${(Number(i.paid) || 0) > 0.009 && i.remaining > 0.009 ? `<span>اندفع ${fmtMoney(i.paid)} — الباقي <b>${fmtMoney(i.remaining)}</b></span>` : ''}</div></div>`;
-  return `<section class="acc-list"><h3><span>${title}</span><span class="num">${fmtMoney(total)}</span></h3>${ops.map(o => `<div class="acc-op">${esc(o)}</div>${list.filter(i => i.opName === o).map(row).join('')}`).join('') || '<div class="acc-row text-muted">مفيش.</div>'}</section>`;
-}
 const box = (label, value, cls = '') => `<div class="acc-box ${cls}"><span>${label}</span><b class="num">${value}</b></div>`;
-/* كشف الحساب: أرقام كبيرة، وتحتها الشغل اللي خلص جنب اللي لسه، وبعدين الدفعات */
+const title2 = t => `<h3 class="st-title">${t}</h3>`;
+/* ---------- جدول: ترتيب وعدد صفوف ---------- */
+const tables = new Map(), openSecs = new Set();
+const PAGE_SIZES = [10, 20, 50, 100, 500];
+function tableInner(id) {
+  const t = tables.get(id), st = t.state;
+  let rows = t.rows;
+  const col = t.cols.find(c => c.label === st.sort);
+  if (col) rows = [...rows].sort((a, b) => { const x = col.sort(a), y = col.sort(b); return typeof x === 'number' ? x - y : String(x).localeCompare(String(y), 'ar', { numeric: true }); });
+  const pages = Math.max(1, Math.ceil(rows.length / st.size));
+  st.page = Math.min(st.page, pages - 1);
+  const shown = rows.slice(st.page * st.size, (st.page + 1) * st.size);
+  const sorts = t.cols.filter(c => c.sort).map(c => `<button type="button" class="sort-btn ${st.sort === c.label ? 'on' : ''}" data-sort="${c.label}">${c.label}${st.sort === c.label ? ' ↑' : ''}</button>`).join('');
+  const custom = st.custom || !PAGE_SIZES.includes(st.size);
+  return `<div class="dt-bar"><span>رتّب:</span>${sorts}<span class="dt-size">اعرض <select class="ctl" data-size>${PAGE_SIZES.map(n => `<option ${!custom && n === st.size ? 'selected' : ''}>${n}</option>`).join('')}<option value="custom" ${custom ? 'selected' : ''}>عدد تاني</option></select>${custom ? `<input class="ctl dt-num" type="number" min="1" value="${st.size}" data-size-num>` : ''}</span></div>
+    ${table(t.cols.map(c => c.label), shown.map(r => `<tr>${t.cols.map(c => `<td class="${c.cls || ''}">${c.html(r)}</td>`).join('')}</tr>`), t.none)}
+    ${pages > 1 ? `<div class="dt-bar"><button type="button" class="sort-btn" data-page="-1" ${st.page ? '' : 'disabled'}>السابق</button><span>صفحة ${st.page + 1} من ${pages} (${rows.length} صف)</span><button type="button" class="sort-btn" data-page="1" ${st.page < pages - 1 ? '' : 'disabled'}>التالي</button></div>` : ''}`;
+}
+export function dataTable(id, cols, rows, none = 'مفيش.') {
+  const state = tables.get(id)?.state || { sort: '', size: 10, page: 0, custom: false };
+  tables.set(id, { cols, rows, none, state });
+  return `<div class="dt" data-dt="${id}">${tableInner(id)}</div>`;
+}
+const redraw = box => { box.innerHTML = tableInner(box.dataset.dt); };
+document.addEventListener('click', ev => {
+  const b = ev.target.closest('[data-sort],[data-page]'), box = b?.closest('[data-dt]');
+  if (!box) return;
+  const st = tables.get(box.dataset.dt).state;
+  if (b.dataset.sort) { st.sort = st.sort === b.dataset.sort ? '' : b.dataset.sort; st.page = 0; }
+  else st.page = Math.max(0, st.page + Number(b.dataset.page));
+  redraw(box);
+});
+document.addEventListener('change', ev => {
+  const el = ev.target, box = el.closest?.('[data-dt]');
+  if (!box || !el.matches('[data-size],[data-size-num]')) return;
+  const st = tables.get(box.dataset.dt).state;
+  if (el.matches('[data-size]')) { st.custom = el.value === 'custom'; if (!st.custom) st.size = Number(el.value); }
+  else st.size = Math.max(1, Math.floor(Number(el.value)) || 10);
+  st.page = 0; redraw(box);
+});
+document.addEventListener('toggle', ev => { const k = ev.target.dataset?.sec; if (k) openSecs[ev.target.open ? 'add' : 'delete'](k); }, true);
+/* قسم بسهم */
+export const section = (key, title, total, body) => `<details class="sec" data-sec="${key}" ${openSecs.has(key) ? 'open' : ''}><summary><span>${title}</span><span class="num">${total}</span></summary><div class="sec-body">${body}</div></details>`;
+export const SECTIONS = [['done', 'الشغل اللي خلص'], ['pending', 'الشغل اللي لسه مخلصش'], ['payments', 'الدفعات'], ['moves', 'حركة الحساب'], ['invoices', 'الفواتير'], ['statements', 'كشوف الحساب']];
+export const showSec = (vis, k) => !vis || vis[k] !== false;
+
+/* كشف الحساب: أرقام كبيرة، وبعدها كل قسم بسهم. opts: print, vis (أقسام ظاهرة), extra (أقسام زيادة) */
 export function accountHtml(s, opening, opts = {}) {
-  const period = opening !== undefined;
+  const period = opening !== undefined, vis = opts.vis, print = !!opts.print;
   const pending = (s.pending || []).filter(i => i.remaining > 0.009 || i.paid > 0.009);
   const amountOf = v => Math.abs(v) < 0.01 ? '0.00' : fmtMoney(Math.abs(v));
-  const top = `<div class="acc-top">${box(period ? 'الشغل اللي خلص في المدة' : 'الشغل اللي خلص', fmtMoney(s.due))}${period ? box('رصيد قبل المدة', who(opening)) : box('الشغل اللي لسه مخلصش', fmtMoney(s.pendingTotal), 'wait')}
-    ${box('اللي اندفع', fmtMoney(s.paid))}${box(balanceLabel(s.balance), amountOf(s.balance), 'main')}</div>`;
-  const lists = period ? workList('الشغل اللي خلص', s.due, s.items)
-    : `<div class="acc-cols">${workList('خلص', s.due, s.items)}${workList('لسه مخلصش', s.pendingTotal, pending)}</div>`;
-  const pays = opts.payments === false ? '' : `<section class="acc-list mt-3"><h3><span>الدفعات</span><span class="num">${fmtMoney(s.paid)}</span></h3>${s.payments.map(p => `<div class="acc-row"><div class="flex justify-between gap-3"><span>${d_(p.date)} — ${esc(p.note || 'دفعة')}</span><b class="num">${fmtMoney(p.amount)}</b></div>${p.to ? `<div class="text-xs text-muted">راحت في: ${esc(p.to)}</div>` : ''}</div>`).join('') || '<div class="acc-row text-muted">مفيش دفعات.</div>'}</section>`;
-  const rows = globalThis.ledger(s.items, s.payments, opening || 0);
-  const moves = `<details class="acc-moves mt-3"><summary>حركة الحساب بالتاريخ (الرصيد بعد كل حركة)</summary>${table(['التاريخ', 'البيان', 'شغل خلص', 'اندفع', 'الرصيد'], rows.map(r => `<tr><td class="num">${d_(r.date)}</td><td>${esc(r.text)}</td><td class="num">${r.due ? fmtMoney(r.due) : '—'}</td><td class="num">${r.paid ? fmtMoney(r.paid) : '—'}</td><td class="num">${who(r.balance)}</td></tr>`), 'مفيش حركة.')}</details>`;
-  return `<div class="acc">${top}${lists}${pays}${moves}</div>`;
+  const top = `<div class="acc-top">${showSec(vis, 'done') ? box(period ? 'الشغل اللي خلص في المدة' : 'الشغل اللي خلص', fmtMoney(s.due)) : ''}${period ? box('رصيد قبل المدة', who(opening)) : showSec(vis, 'pending') ? box('الشغل اللي لسه مخلصش', fmtMoney(s.pendingTotal), 'wait') : ''}
+    ${showSec(vis, 'payments') ? box('اللي اندفع', fmtMoney(s.paid)) : ''}${box(balanceLabel(s.balance), amountOf(s.balance), 'main')}</div>`;
+  const money_ = k => ({ label: k[0], cls: 'num', html: r => fmtMoney(r[k[1]]), sort: r => Number(r[k[1]]) || 0 });
+  const work = date => [{ label: 'العقد', html: r => `<b>${esc(r.opName)}</b>`, sort: r => r.opName }, { label: 'المستخلص', html: r => esc(r.label), sort: r => r.label },
+    ...(date ? [{ label: 'التاريخ', cls: 'num', html: r => d_(r.date), sort: r => r.date || '' }] : []),
+    money_(['المبلغ', 'amount']), money_(['اندفع', 'paid']), money_(['الباقي', 'remaining']), { label: 'الحالة', html: statusOf }];
+  const dateCol = { label: 'التاريخ', cls: 'num', html: r => d_(r.date), sort: r => r.date || '' };
+  const defs = [];
+  defs.push(['done', 'الشغل اللي خلص', fmtMoney(s.due), work(true), s.items]);
+  if (!period) defs.push(['pending', 'الشغل اللي لسه مخلصش', fmtMoney(s.pendingTotal), work(false), pending]);
+  if (opts.payments !== false) defs.push(['payments', 'الدفعات', fmtMoney(s.paid), [dateCol, money_(['المبلغ', 'amount']), { label: 'ملاحظة', html: p => esc(p.note || 'دفعة') }, { label: 'راحت في', html: p => esc(p.to || '—') }], s.payments]);
+  if (!print) defs.push(['moves', 'حركة الحساب', '', [dateCol, { label: 'البيان', html: r => esc(r.text), sort: r => r.text },
+    { label: 'شغل خلص', cls: 'num', html: r => r.due ? fmtMoney(r.due) : '—', sort: r => r.due }, { label: 'اندفع', cls: 'num', html: r => r.paid ? fmtMoney(r.paid) : '—', sort: r => r.paid },
+    { label: 'الرصيد', cls: 'num', html: r => who(r.balance) }], globalThis.ledger(s.items, s.payments, opening || 0)]);
+  const body = defs.filter(d => showSec(vis, d[0])).map(([key, title, total, cols, rows]) => print
+    ? title2(`${title} — ${total}`) + table(cols.map(c => c.label), rows.map(r => `<tr>${cols.map(c => `<td class="${c.cls || ''}">${c.html(r)}</td>`).join('')}</tr>`), 'مفيش.')
+    : section(key, title, total, dataTable(key, cols, rows))).join('');
+  return `<div class="acc">${top}${body}${opts.extra || ''}</div>`;
 }
 /* الكشف المحفوظ بيتحسب من جديد كل مرة، عشان أي دفعة أو شغل يسمع فيه */
 export const liveDoc = i => i?.type === 'statement' ? { ...i, ...globalThis.periodStatement(db, i.scope || 'all', i.from, i.to) } : i;
-export function printStatement(scopeName, s) {
-  printSheet('كشف حساب — ' + scopeName, accountHtml(s));
+export function printStatement(scopeName, s, vis) {
+  printSheet('كشف حساب — ' + scopeName, accountHtml(s, undefined, { print: true, vis }));
 }
 export function printInvoice(inv) {
   if (inv.type === 'statement') {
     const st = liveDoc(inv);
     return printSheet(st.no + (st.from || st.to ? ` — من ${st.from ? dmy(st.from) : 'البداية'} إلى ${st.to ? dmy(st.to) : 'النهارده'}` : ''),
-      accountHtml({ items: st.items, payments: st.payments || [], pending: [], due: st.due, paid: st.paid, balance: st.balance }, st.opening || 0) + (st.notes ? `<p>${esc(st.notes)}</p>` : ''));
+      accountHtml({ items: st.items, payments: st.payments || [], pending: [], due: st.due, paid: st.paid, balance: st.balance }, st.opening || 0, { print: true }) + (st.notes ? `<p>${esc(st.notes)}</p>` : ''));
   }
   const dates = {};
   globalThis.statement(db, 'all').items.forEach(i => { dates[i.id] = i.date; });

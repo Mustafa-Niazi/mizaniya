@@ -1,4 +1,4 @@
-import { init, db, DEMO, $, $$, esc, chip, empty, stat, table, head, driveUrl, ATTACH, printInvoice, printStatement, balanceLabel, accountHtml, liveDoc } from './core.js';
+import { init, db, DEMO, $, $$, esc, chip, empty, stat, table, head, driveUrl, ATTACH, printInvoice, printStatement, balanceLabel, accountHtml, liveDoc, section, dataTable, showSec } from './core.js';
 
 let scope = 'all';
 const view = $('#view');
@@ -211,13 +211,16 @@ function accView() {
   if (scope !== 'all' && !db.ops.some(o => o.id === scope)) scope = 'all';
   const s = safeStatement(db, scope);
   const shown = db.invoices.filter(i => i.visible && (scope === 'all' || (i.type === 'statement' ? i.scope === scope : i.items.some(x => x.opId === scope))));
-  const docTable = (list, key, none) => table(['الاسم', 'التاريخ', key === 'balance' ? 'الرصيد' : 'الإجمالي', ''], list.map(i => `<tr><td>${esc(i.no)}</td><td class="num">${esc(fmtDMY(i.date))}</td><td class="num">${key === 'balance' ? balanceLabel(i.balance) + ': ' + safeMoney(Math.abs(i.balance)) : safeMoney(i[key])}</td><td><button class="btn btn-o" data-print="${esc(i.id)}">🖨 طباعة</button></td></tr>`), none);
+  const vis = db.front;
+  const docSec = (key, title, list, field) => showSec(vis, key) ? section(key, title, list.length, dataTable(key, [
+    { label: 'الاسم', html: i => esc(i.no), sort: i => String(i.no) }, { label: 'التاريخ', cls: 'num', html: i => esc(fmtDMY(i.date)), sort: i => i.date || '' },
+    { label: field === 'balance' ? 'الرصيد' : 'المبلغ', cls: 'num', html: i => field === 'balance' ? balanceLabel(i.balance) + ': ' + safeMoney(Math.abs(i.balance)) : safeMoney(i.total), sort: i => Number(i[field]) || 0 },
+    { label: 'طباعة', html: i => `<button class="btn btn-o" data-print="${esc(i.id)}">🖨 طباعة</button>` }], list)) : '';
+  const extra = docSec('invoices', 'الفواتير', shown.filter(i => i.type !== 'statement'), 'total') + docSec('statements', 'كشوف الحساب', shown.filter(i => i.type === 'statement').map(liveDoc), 'balance');
   const free = scope === 'all' ? 0 : safeStatement(db, 'all').unallocated;
   const freeNote = free > 0.009 && s.balance > 0 ? `<div class="bg-info text-on-info rounded p-2 mb-3">فيه رصيد ${safeMoney(free)} لسه ما اتوزعش على العمليات. لو اتحسب على دي الباقي يبقا ${safeMoney(Math.max(0, Math.round((s.balance - free) * 100) / 100))}.</div>` : '';
   return head('كشف الحساب والفواتير') + `<div class="flex gap-2 mb-3 flex-wrap"><select id="scope" class="ctl !pl-8"><option value="all">كل العمليات</option>${db.ops.map(o => `<option value="${esc(o.id)}" ${o.id === scope ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select><button class="btn" data-print="statement">🖨 طباعة الكشف</button></div>
-  ${freeNote}${accountHtml(s)}
-  <h2 class="font-head font-semibold my-2">الفواتير</h2><div class="card !p-0 mb-3">${docTable(shown.filter(i => i.type !== 'statement'), 'total', 'لا توجد فواتير ظاهرة.')}</div>
-  <h2 class="font-head font-semibold my-2">كشوف الحساب</h2><div class="card !p-0">${docTable(shown.filter(i => i.type === 'statement').map(liveDoc), 'balance', 'لا توجد كشوف ظاهرة.')}</div>`;
+  ${freeNote}${accountHtml(s, undefined, { vis, extra })}`;
 }
 
 function render() {
@@ -259,7 +262,7 @@ view.addEventListener('click', ev => {
   if (!p) return;
   if (p.dataset.print === 'statement') {
     const opName = scope === 'all' ? 'كل العمليات' : (db.ops.find(o => o.id === scope)?.name || 'كشف حساب');
-    printStatement(opName, safeStatement(db, scope));
+    printStatement(opName, safeStatement(db, scope), db.front);
   } else {
     const inv = db.invoices.find(i => i.id === p.dataset.print);
     if (inv) printInvoice(inv);
