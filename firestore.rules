@@ -12,13 +12,13 @@ service cloud.firestore {
       allow read: if true;
       allow create, delete: if isOwner();
       allow update: if isOwner() || ((may('manage') || may('edit'))
-        && !changed().hasAny(['pct','priceIns','priceLabor','priceCombined','pricingMode','hasFileFee','createdBy']));
+        && !changed().hasAny(['pct','priceIns','priceLabor','priceCombined','pricingMode','hasFileFee','feeNow','createdBy']));
     }
     match /extracts/{id} {
       allow read: if true;
       allow create, delete: if isOwner();
       allow update: if isOwner() || (may('edit')
-        && !changed().hasAny(['opId','createdBy','createdByName','createdAt','rates','noFee','myIns','feeIns','myLab','feeLab']));
+        && !changed().hasAny(['opId','createdBy','createdByName','createdAt','rates','noFee','myIns','feeIns','myLab','feeLab','myBoth','feeBoth','feeMode','feeChange','feeExtra','feeReason','feeReasonFront']));
     }
     match /settings/{id} { allow read: if true; allow write: if isOwner(); }
     match /invoices/{id} { allow read: if true; allow write: if isOwner() || may('manage'); }

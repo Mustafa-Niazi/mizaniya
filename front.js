@@ -1,4 +1,4 @@
-import { init, db, DEMO, $, $$, esc, chip, empty, stat, table, head, driveUrl, ATTACH, printInvoice, printStatement, balanceLabel, accountHtml } from './core.js';
+import { init, db, DEMO, $, $$, esc, chip, empty, stat, table, head, driveUrl, ATTACH, printInvoice, printStatement, balanceLabel, accountHtml, liveDoc } from './core.js';
 
 let scope = 'all';
 const view = $('#view');
@@ -142,10 +142,10 @@ function opView(op) {
     <div class="card">
       <b>أرقام الملفات</b>
       <div class="mt-1">
-        ${codeRow('ملف التأمينات', op.insNo)}
+        ${codeRow('رقم طلب ملف التأمينات', op.requestNo)}
+        ${codeRow('الرقم التأميني', op.insNo)}
         ${codeRow('رقم المكتب', op.officeInsNo)}
         ${codeRow('رقم العمالة', op.laborNo)}
-        ${codeRow('رقم الطلب', op.requestNo)}
         <div class="py-1 text-sm text-muted">سنة الملف: <span class="num">${esc(op.fileYear || '—')}</span></div>
       </div>
     </div>
@@ -199,7 +199,8 @@ function extView(e, op) {
   return `<a class="btn btn-o mb-3" href="#op/${esc(op.id)}">→ رجوع للمستخلصات</a>${head(esc(op.name) + ' — ' + esc(safeExtLabel(e)))}
   <div class="card mb-3 text-base">${chip(safeExtractStatus(e))} أضافه: <b>${esc(e.createdByName || '—')}</b> <span class="num text-muted">${esc(fmtDMY((e.createdAt || '').slice(0, 10)))}</span>
     <div class="text-muted">الفترة: ${esc(fmtDMY(e.startDate))} ← ${esc(fmtDMY(e.endDate))} | تاريخ العلم: ${esc(fmtDMY(e.knownDate))}</div>
-    ${e.notes ? `<div class="mt-2 inline-block bg-mid/60 text-primary px-2.5 py-1 rounded text-sm">ملاحظة: ${esc(e.notes)}</div>` : ''}</div>
+    ${e.notes ? `<div class="mt-2 inline-block bg-mid/60 text-primary px-2.5 py-1 rounded text-sm">ملاحظة: ${esc(e.notes)}</div>` : ''}
+    ${e.feeChange && e.feeReasonFront && e.feeReason ? `<div class="mt-2 bg-info text-on-info px-2.5 py-1 rounded text-sm">سبب تغيير السعر: ${esc(e.feeReason)}</div>` : ''}</div>
   <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-3">${stat('قيمة المستخلص', x.excl)}${stat('شامل الضريبة', x.incl)}${moneyCard(e, 'ins', x.ins, 'text-primary')}${moneyCard(e, 'labor', x.labor, 'text-secondary')}</div>
   <div class="grid md:grid-cols-2 gap-3 mb-3">${code('رقم المستخلص في التأمينات', e.insExtractNo || e.insCode)}${code('رقم المستخلص في العمالة', e.laborCode)}${stepsCard('التأمينات الاجتماعية', insStepsList(), e.insSteps)}${stepsCard('العمالة غير المنتظمة', labStepsList(), e.laborSteps)}</div>
   <div class="card mb-3 text-base">شهادات الجهاز: ${e.cert?.done ? `✅ اتقدمت <span class="num">${esc(fmtDMY(e.cert.date))}</span> ${e.cert.note ? `<span class="text-xs text-primary bg-mid/60 px-2 py-0.5 rounded mr-1">ملاحظة: ${esc(e.cert.note)}</span>` : ''}` : 'لسه'}</div>
@@ -216,7 +217,7 @@ function accView() {
   return head('كشف الحساب والفواتير') + `<div class="flex gap-2 mb-3 flex-wrap"><select id="scope" class="ctl !pl-8"><option value="all">كل العمليات</option>${db.ops.map(o => `<option value="${esc(o.id)}" ${o.id === scope ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select><button class="btn" data-print="statement">🖨 طباعة الكشف</button></div>
   ${freeNote}${accountHtml(s)}
   <h2 class="font-head font-semibold my-2">الفواتير</h2><div class="card !p-0 mb-3">${docTable(shown.filter(i => i.type !== 'statement'), 'total', 'لا توجد فواتير ظاهرة.')}</div>
-  <h2 class="font-head font-semibold my-2">كشوف الحساب</h2><div class="card !p-0">${docTable(shown.filter(i => i.type === 'statement'), 'balance', 'لا توجد كشوف ظاهرة.')}</div>`;
+  <h2 class="font-head font-semibold my-2">كشوف الحساب</h2><div class="card !p-0">${docTable(shown.filter(i => i.type === 'statement').map(liveDoc), 'balance', 'لا توجد كشوف ظاهرة.')}</div>`;
 }
 
 function render() {

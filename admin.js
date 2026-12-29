@@ -1,4 +1,4 @@
-import { init, db, DEMO, me, can, canOp, $, $$, esc, uid, today, dmy, chip, empty, stat, table, head, attachLinks, ATTACH, save, remove, saveRates, addLog, login, logout, changePassword, createUser, upload, changeUsername, setUserPassword, printInvoice, printStatement, toast, confirmBox, balanceLabel, driveUrl, trashFile, renameFile, scriptIsNew, accountHtml } from './core.js';
+import { init, db, DEMO, me, can, canOp, $, $$, esc, uid, today, dmy, chip, empty, stat, table, head, attachLinks, ATTACH, save, remove, saveRates, addLog, login, logout, changePassword, createUser, upload, changeUsername, setUserPassword, printInvoice, printStatement, toast, confirmBox, balanceLabel, driveUrl, trashFile, renameFile, scriptIsNew, accountHtml, liveDoc } from './core.js';
 
 const view = $('#view'), dlg = $('#dlg');
 let tab = 'ops', opId = null, scope = 'all';
@@ -77,17 +77,54 @@ async function submitApproval(type, targetCol, targetId, payload, summary, old) 
   toast('اتبعت طلب للمالك. هتلاقي حالته في «طلباتي».');
 }
 
-/* أتعابي (للمالك بس): مبلغ واحد للاتنين، أو كل واحد لوحده */
+/* أتعابي (للمالك بس). العقد هو الأساس: لو «سوا» يبقا مبلغ واحد، إلا لو اخترت منفصلين أو زيادة */
+const contractBoth = op => safeNum(op?.priceCombined);
+function feeChoice(e, op) {
+  if (e.feeChange !== undefined) return e.feeChange;
+  if (e.feeMode === 'separate' && (safeNum(e.feeIns) || safeNum(e.feeLab))) return 'separate';
+  if (e.feeBoth !== undefined && Math.abs(safeNum(e.feeBoth) - contractBoth(op)) > 0.009) return 'extra';
+  return '';
+}
 function feeFields(e, op) {
   const p = g().feeParts(e, op);
   const row = (k, box, part, label) => `<div class="grid grid-cols-2 gap-2 items-center bg-low rounded p-2">${K(box, label, part.on)}<input class="ctl" type="number" min="0" step="0.01" name="${k}" value="${esc(part.amount)}" placeholder="المبلغ"></div>`;
-  return `<b>أتعابي على المستخلص ده</b>${S('feeMode', 'طريقة الأتعاب', [['separate', 'تأمينات لوحدها وعمالة لوحدها'], ['combined', 'تأمينات وعمالة سوا بمبلغ واحد']], p.mode)}
-    <div data-fee="separate" class="flex flex-col gap-2" ${p.mode === 'combined' ? 'hidden' : ''}>${row('feeIns', 'myIns', p.ins, 'تأمينات عليا')}${row('feeLab', 'myLab', p.lab, 'عمالة عليا')}</div>
-    <div data-fee="combined" ${p.mode === 'combined' ? '' : 'hidden'}>${row('feeBoth', 'myBoth', p.both, 'تأمينات وعمالة عليا')}</div>`;
+  const reason = `<div data-reason class="flex flex-col gap-2 bg-warning text-on-warning rounded p-2" hidden><b>⚠️ السعر مختلف عن العقد</b>${F('feeReason', 'السبب', e.feeReason || '')}${K('feeReasonFront', 'أظهر السبب في الفرونت', !!e.feeReasonFront)}</div>`;
+  if (op?.pricingMode === 'combined') {
+    const c = feeChoice(e, op), has = e.myIns !== undefined && e.feeMode === 'separate';
+    const part = k => has ? p[k] : { on: true, amount: '' };
+    return `<b>أتعابي على المستخلص ده</b><div class="text-xs text-secondary">سعر العقد: تأمينات وعمالة سوا ${safeMoney(contractBoth(op))}</div>
+      ${S('feeChange', 'سعر المستخلص ده', [['', 'زي العقد (سوا)'], ['separate', 'منفصلين: تأمينات لوحدها وعمالة لوحدها'], ['extra', 'زيادة على سعر العقد']], c)}
+      <div data-chg="both">${K('myBoth', 'احسب أتعابي على المستخلص ده', p.both.on)}</div>
+      <div data-chg="separate" class="flex flex-col gap-2">${row('feeIns', 'myIns', part('ins'), 'تأمينات عليا')}${row('feeLab', 'myLab', part('lab'), 'عمالة عليا')}</div>
+      <div data-chg="extra">${F('feeExtra', 'مبلغ الزيادة', c === 'extra' ? r2(p.both.amount - contractBoth(op)) : '', 'number', 'step="0.01"')}</div>${reason}`;
+  }
+  const hidden = p.mode === 'combined';
+  return `<b>أتعابي على المستخلص ده</b><input type="hidden" name="feeMode" value="${p.mode}">
+    ${hidden ? row('feeBoth', 'myBoth', p.both, 'تأمينات وعمالة عليا') : row('feeIns', 'myIns', p.ins, 'تأمينات عليا') + row('feeLab', 'myLab', p.lab, 'عمالة عليا')}${reason}`;
 }
-const readFees = d => ({ feeMode: d.get('feeMode') === 'combined' ? 'combined' : 'separate', myIns: d.has('myIns'), feeIns: safeNum(d.get('feeIns')), myLab: d.has('myLab'), feeLab: safeNum(d.get('feeLab')), myBoth: d.has('myBoth'), feeBoth: safeNum(d.get('feeBoth')), noFee: false });
-function bindFeeMode(f) {
-  f.elements.feeMode?.addEventListener('change', ev => $$('[data-fee]', f).forEach(b => { b.hidden = b.dataset.fee !== ev.target.value; }));
+function readFees(d, op) {
+  const out = { noFee: false, myIns: d.has('myIns'), feeIns: safeNum(d.get('feeIns')), myLab: d.has('myLab'), feeLab: safeNum(d.get('feeLab')), myBoth: d.has('myBoth'), feeBoth: safeNum(d.get('feeBoth')), feeExtra: 0 };
+  if (op?.pricingMode === 'combined') {
+    const c = d.get('feeChange') || '';
+    Object.assign(out, { feeChange: c, feeMode: c === 'separate' ? 'separate' : 'combined' });
+    if (c === 'extra') { out.feeExtra = safeNum(d.get('feeExtra')); out.myBoth = true; }
+    out.feeBoth = r2(contractBoth(op) + out.feeExtra);
+  } else {
+    out.feeMode = d.get('feeMode') === 'combined' ? 'combined' : 'separate';
+    const differs = out.feeMode === 'separate' && ((out.myIns && Math.abs(out.feeIns - safeNum(op?.priceIns)) > 0.009) || (out.myLab && Math.abs(out.feeLab - safeNum(op?.priceLabor)) > 0.009));
+    out.feeChange = differs ? 'extra' : '';
+  }
+  out.feeReason = out.feeChange ? String(d.get('feeReason') || '').trim() : '';
+  out.feeReasonFront = !!out.feeChange && d.has('feeReasonFront');
+  return out;
+}
+function bindFees(f, op) {
+  const run = () => {
+    const d = new FormData(f), c = d.get('feeChange') || '';
+    $$('[data-chg]', f).forEach(b => { b.hidden = b.dataset.chg === 'both' ? c === 'separate' || c === 'extra' : b.dataset.chg !== c; });
+    const w = $('[data-reason]', f); if (w) w.hidden = !readFees(d, op).feeChange;
+  };
+  f.addEventListener('change', run); f.addEventListener('input', run); run();
 }
 /* كل مرحلة ما تتفتحش غير لما اللي قبلها يتعلّم */
 function bindStepOrder(f, rules) {
@@ -147,41 +184,44 @@ function setUploadStatus(formEl, kind, text, state) {
   el.className = `up-status text-xs mt-1 block ${state === 'ok' ? 'text-success font-semibold' : state === 'err' ? 'text-error font-semibold' : 'text-secondary'}`;
 }
 
-/* dest(kind) بيرجع فولدر واسم الملف، أو رسالة لو لسه ناقص بيانات */
-function bindInstantUploads(formEl, dest) {
+/* الملف بيتحدد في أي وقت، وبيترفع وإنت بتحفظ (فيكون اسم العملية ورقم المستخلص اتكتبوا) */
+const tooBig = file => file.size > 10 * 1024 * 1024;
+const localUrl = a => a.file ? URL.createObjectURL(a.file) : driveUrl(a);
+function busy(formEl, text) { const b = $('button.btn:not(.btn-o)', formEl); if (b) b.textContent = text; }
+function bindUploads(formEl, dest) {
   const staged = [...(formEl.initialStaged || [])], removed = [];
-  let uploading = 0;
-  const saveBtn = $('button.btn:not(.btn-o)', formEl);
-  const sync = () => { if (!saveBtn) return; saveBtn.disabled = uploading > 0; saveBtn.textContent = uploading > 0 ? 'جاري رفع الملف...' : 'حفظ'; };
   const list = document.createElement('div');
   list.className = 'flex flex-col gap-1.5';
   formEl.insertBefore(list, $('.err', formEl));
   const render_ = () => {
     list.innerHTML = staged.length ? `<div class="text-xs font-semibold text-secondary">المرفقات (دوس على الاسم تفتحه):</div>` +
       staged.map((a, i) => `<div class="flex items-center justify-between gap-2 bg-low rounded px-2.5 py-1.5 text-xs">
-        <a class="underline" target="_blank" rel="noopener" href="${esc(driveUrl(a))}">📎 <b>${esc(ATTACH[a.kind] || a.kind)}</b>: ${esc(a.name)}</a>
+        <a class="underline" target="_blank" rel="noopener" href="${esc(localUrl(a))}">📎 <b>${esc(ATTACH[a.kind] || a.kind)}</b>: ${esc(a.name)}</a>${a.file ? '<span class="text-muted">هيترفع مع الحفظ</span>' : ''}
         <button type="button" class="btn btn-o !py-0.5 !px-2 text-xs text-error" data-rm-staged="${i}">إزالة</button></div>`).join('') : '';
   };
-  list.addEventListener('click', ev => { const rm = ev.target.closest('[data-rm-staged]'); if (rm) { removed.push(...staged.splice(Number(rm.dataset.rmStaged), 1).map(a => a.url)); render_(); } });
-  formEl.addEventListener('change', async ev => {
+  list.addEventListener('click', ev => { const rm = ev.target.closest('[data-rm-staged]'); if (rm) { removed.push(...staged.splice(Number(rm.dataset.rmStaged), 1).filter(a => !a.file).map(a => a.url)); render_(); } });
+  formEl.addEventListener('change', ev => {
     const input = ev.target.closest('input[type="file"][data-up-input]');
     if (!input || !input.files?.length) return;
-    const kind = input.dataset.upInput, files = [...input.files], where = dest(kind);
-    if (typeof where === 'string') { setUploadStatus(formEl, kind, where, 'err'); input.value = ''; return; }
-    uploading++; sync();
-    try {
-      for (const [i, file] of files.entries()) {
-        setUploadStatus(formEl, kind, `⏳ جاري رفع ${i + 1} من ${files.length}...`, 'loading');
-        const up = await upload(file, where);
-        staged.push({ kind, name: up.name, url: up.url, by: me.name });
-        render_();
-      }
-      setUploadStatus(formEl, kind, `✅ تم الرفع`, 'ok');
-    } catch (e) { setUploadStatus(formEl, kind, `❌ ${e?.message || 'فشل الرفع'}`, 'err'); }
-    finally { uploading--; input.value = ''; sync(); }
+    const kind = input.dataset.upInput;
+    for (const file of input.files) if (!tooBig(file)) staged.push({ kind, file, name: file.name });
+    setUploadStatus(formEl, kind, [...input.files].some(tooBig) ? '❌ الملف أكبر من 10 ميجا.' : '', 'err');
+    input.value = ''; render_();
   });
+  const flush = async () => {
+    for (const [i, a] of staged.entries()) {
+      if (!a.file) continue;
+      busy(formEl, 'جاري رفع الملف...');
+      try {
+        const up = await upload(a.file, dest(a.kind));
+        staged[i] = { kind: a.kind, name: up.name, url: up.url, by: me.name };
+      } finally { busy(formEl, 'حفظ'); }
+      render_();
+    }
+    return staged;
+  };
   render_();
-  return { getStaged: () => staged, getRemoved: () => removed, isUploading: () => uploading > 0 };
+  return { flush, getRemoved: () => removed };
 }
 function opForm(op = {}, req = null) {
   const isOwner = !!me.owner;
@@ -191,27 +231,30 @@ function opForm(op = {}, req = null) {
   const fSteps = fileStepsList();
 
   const copyBar = op.id ? `<div class="flex flex-wrap gap-3 text-sm bg-low rounded p-2">
+    ${op.requestNo ? `<span>طلب الملف: <b class="text-base">${esc(op.requestNo)}</b> ${copyBtn(op.requestNo)}</span>` : ''}
     ${op.insNo ? `<span>تأميني: <b class="text-base">${esc(op.insNo)}</b> ${copyBtn(op.insNo)}</span>` : ''}
     ${op.officeInsNo ? `<span>مكتب: <b class="text-base">${esc(op.officeInsNo)}</b> ${copyBtn(op.officeInsNo)}</span>` : ''}
     ${op.laborNo ? `<span>عمالة: <b class="text-base">${esc(op.laborNo)}</b> ${copyBtn(op.laborNo)}</span>` : ''}
-    ${op.requestNo ? `<span>طلب: <b class="text-base">${esc(op.requestNo)}</b> ${copyBtn(op.requestNo)}</span>` : ''}
   </div>` : '';
 
+  const num_ = (n, l, v) => F(n, l, v || '', 'number', 'min="0" step="0.01"');
+  const mode = op.pricingMode === 'combined' ? 'combined' : 'separate';
+  const need = (k, html) => `<div data-need="${k}">${html}</div>`;
   const ownerFields = isOwner ? `
-    <div id="file-meta-fields" class="grid sm:grid-cols-3 gap-2.5">
-      ${F('fileYear', 'سنة الملف', op.fileYear)}
-      ${F('insNo', 'الرقم التأميني', op.insNo)}
-      ${F('officeInsNo', 'رقم التأميني بالمكتب', op.officeInsNo)}
-      ${F('laborNo', 'رقم العمالة', op.laborNo)}
-      ${F('requestNo', 'رقم الطلب', op.requestNo)}
-    </div>
-    <div id="pct-field" class="grid sm:grid-cols-3 gap-2.5">${F('pct', 'نسبة العملية %', op.pct ?? 0, 'number', 'step="0.01" min="0"')}</div>
-    <div id="pricing-fields"></div>
-    <div id="file-locked-note" class="text-xs text-secondary bg-low rounded p-2" ${openedInitially ? 'hidden' : ''}>النسبة والأسعار تظهر لما تعلّم «الورق معايا»، وأرقام الملف تظهر لما «الملف اتفتح».</div>
-    <div class="grid sm:grid-cols-3 gap-2">${K('hasFileFee', 'فتح الملف عليه فلوس', op.hasFileFee !== false)}${K('showPaid', 'إظهار المدفوع في الفرونت', op.showPaidInFront ?? true)}${K('showUnpaid', 'إظهار غير المدفوع في الفرونت', op.showUnpaidInFront ?? true)}</div>
+    <b>سعر فتح الملف</b>
+    ${grid(S('pricingMode', 'سعر التأمينات والعمالة', [['separate', 'كل واحد لوحده'], ['combined', 'سوا بمبلغ واحد']], mode) +
+      `<div data-price="combined">${num_('priceCombined', 'سعر التأمينات والعمالة سوا', op.priceCombined)}</div>` +
+      `<div data-price="separate">${num_('priceIns', 'سعر التأمينات', op.priceIns)}</div>` +
+      `<div data-price="separate">${num_('priceLabor', 'سعر العمالة', op.priceLabor)}</div>`)}
+    ${K('hasFileFee', 'فتح الملف عليه فلوس', op.hasFileFee !== false)}
+    <div id="fee-now" class="bg-warning text-on-warning rounded p-2">${K('feeNow', '<b>الملف معايا؟</b> احسبه من دلوقتي في الشغل اللي لسه مخلصش', !!op.feeNow)}</div>
+    ${grid(need('ins', F('requestNo', 'رقم طلب ملف التأمينات', op.requestNo)) + need('opened', F('insNo', 'الرقم التأميني', op.insNo)) + need('opened', F('officeInsNo', 'رقم المكتب', op.officeInsNo)) +
+      need('docs', F('pct', 'نسبة العملية %', op.pct ?? 0, 'number', 'step="0.01" min="0"')) + need('opened', F('fileYear', 'سنة الملف', op.fileYear)) + need('opened', F('laborNo', 'رقم العمالة', op.laborNo)))}
+    <div id="file-locked-note" class="text-xs text-secondary bg-low rounded p-2">النسبة تظهر مع «الورق معايا»، ورقم الطلب مع «اتقدم في التأمينات»، وباقي الأرقام مع «الملف اتفتح».</div>
+    <div class="grid sm:grid-cols-2 gap-2">${K('showPaid', 'إظهار المدفوع في الفرونت', op.showPaidInFront ?? true)}${K('showUnpaid', 'إظهار غير المدفوع في الفرونت', op.showUnpaidInFront ?? true)}</div>
     <b>خطوات فتح الملف</b>
     <div class="flex flex-col gap-2">${fSteps.map(([k, t]) => stepRow('f_' + k, t, op.fileSteps?.[k])).join('')}</div>
-  ` : `<div class="text-xs text-secondary bg-low rounded p-2">صلاحيتك في فتح العملية: الاسم والمكان والمستندات فقط (النسب والأسعار والخطوات يحددها المالك).</div>`;
+  ` : '';
 
   let docUploader;
   form(req ? 'طلب ' + esc(req.byName) + ' — إضافة عملية' : op.id ? 'تعديل العملية' : 'إضافة عملية',
@@ -221,21 +264,21 @@ function opForm(op = {}, req = null) {
     `<b>مستندات الملف (إضافة عدة مستندات باسم مخصص)</b>
      <div id="doc-rows" class="flex flex-col gap-2"></div>
      <div class="flex gap-2 items-center flex-wrap">
-       <input class="ctl" id="new-doc-title" placeholder="اسم المستند (مثال: عقد، تفويض، جواب)">
+       <input class="ctl" id="new-doc-title" placeholder="اسم المستند (اختياري)">
        <input type="file" id="new-doc-files" accept="application/pdf,image/*" multiple>
        <span class="text-xs text-secondary" id="doc-up-status"></span>
      </div>` +
     F('notes', 'ملاحظات داخلية', op.notes),
     async d => {
-      if (docUploader?.isUploading()) return 'استنى لحد ما يخلص رفع المستندات.';
       const gVal = n => String(d.get(n) || '').trim();
       const fileSteps = isOwner ? Object.fromEntries(fSteps.map(([k]) => [k, readStep(d, 'f_' + k)])) : (op.fileSteps || {});
       if (isOwner && fileSteps.opened?.done && !fileSteps.ins?.done) return 'مينفعش يكون الملف اتفتح ولسا متقدمش في التأمينات.';
       const isOpened = !!fileSteps.opened?.done;
       const priced = isOpened || !!fileSteps.docs?.done;
+      const requested = isOpened || !!fileSteps.ins?.done;
       const baseOp = { ...op }; delete baseOp.noFee;
       const keptDocs = docsList.filter((_, i) => !d.has('del_doc_' + i));
-      const finalDocs = [...keptDocs, ...(docUploader?.getDocs() || [])];
+      const finalDocs = [...keptDocs, ...(await docUploader.flush(gVal('name')))];
 
       const rec = {
         ...baseOp,
@@ -246,11 +289,12 @@ function opForm(op = {}, req = null) {
         insNo: isOwner ? (isOpened ? gVal('insNo') : '') : (op.insNo || ''),
         officeInsNo: isOwner ? (isOpened ? gVal('officeInsNo') : '') : (op.officeInsNo || ''),
         laborNo: isOwner ? (isOpened ? gVal('laborNo') : '') : (op.laborNo || ''),
-        requestNo: isOwner ? (isOpened ? gVal('requestNo') : '') : (op.requestNo || ''),
-        pricingMode: isOwner ? (priced && gVal('pricingMode') === 'combined' ? 'combined' : 'separate') : (op.pricingMode || 'separate'),
-        priceIns: isOwner ? (priced ? safeNum(gVal('priceIns')) : 0) : (op.priceIns ?? 0),
-        priceLabor: isOwner ? (priced ? safeNum(gVal('priceLabor')) : 0) : (op.priceLabor ?? 0),
-        priceCombined: isOwner ? (priced ? safeNum(gVal('priceCombined')) : 0) : (op.priceCombined ?? 0),
+        requestNo: isOwner ? (requested ? gVal('requestNo') : '') : (op.requestNo || ''),
+        pricingMode: isOwner ? (gVal('pricingMode') === 'combined' ? 'combined' : 'separate') : (op.pricingMode || 'separate'),
+        priceIns: isOwner ? safeNum(gVal('priceIns')) : (op.priceIns ?? 0),
+        priceLabor: isOwner ? safeNum(gVal('priceLabor')) : (op.priceLabor ?? 0),
+        priceCombined: isOwner ? safeNum(gVal('priceCombined')) : (op.priceCombined ?? 0),
+        feeNow: isOwner ? !priced && d.has('feeNow') : !!op.feeNow,
         hasFileFee: isOwner ? d.has('hasFileFee') : (op.hasFileFee !== false),
         showPaidInFront: isOwner ? d.has('showPaid') : (op.showPaidInFront ?? true),
         showUnpaidInFront: isOwner ? d.has('showUnpaid') : (op.showUnpaidInFront ?? true),
@@ -271,7 +315,7 @@ function opForm(op = {}, req = null) {
       /* لو غيرت اسم مستند، الملف على الدرايف يتسمى بيه */
       for (const [i, doc] of docsList.entries()) {
         const title = gVal('title_doc_' + i);
-        if (!title || d.has('del_doc_' + i) || (title === doc.title && doc.name.replace(/\.[^.]+$/, '') === title)) continue;
+        if (!title || d.has('del_doc_' + i) || title === doc.title) continue;
         const k = rec.docFiles.indexOf(doc);
         rec.docFiles[k] = { ...doc, title, name: (await renameFile(doc.url, title)) || doc.name };
       }
@@ -284,67 +328,58 @@ function opForm(op = {}, req = null) {
     },
     f => {
       const docsBox = $('#doc-rows', f), docTitle = $('#new-doc-title', f), docFiles = $('#new-doc-files', f), docStatus = $('#doc-up-status', f);
-      const stagedDocs = []; let uploading = false;
+      const stagedDocs = [];
       const renderDocs = () => {
         const all = [...docsList.map((a, i) => ({ ...a, _idx: i })), ...stagedDocs.map((a, j) => ({ ...a, _stagedIdx: j }))];
         docsBox.innerHTML = all.length
           ? all.map(a => `<div class="flex items-center justify-between gap-2 bg-low rounded p-2 text-xs">
-              <a class="underline" target="_blank" rel="noopener" href="${esc(driveUrl(a))}"><b>${esc(a.title || a.name)}</b> — ${esc(a.name)}</a>
+              <a class="underline" target="_blank" rel="noopener" href="${esc(localUrl(a))}"><b>${esc(a.title || (a.file ? 'ملف ' + f.elements.name.value : a.name))}</b> — ${esc(a.name)}</a>
               ${a._idx !== undefined && isOwner ? `<input class="ctl" name="title_doc_${a._idx}" value="${esc(a.title || '')}" placeholder="اسم المستند">` : ''}
-              ${a._idx !== undefined ? K('del_doc_' + a._idx, 'حذف', false) : `<button type="button" class="btn btn-o !py-0.5 !px-2 text-xs text-error" data-rm-doc="${a._stagedIdx}">إزالة</button>`}
+              ${a._idx !== undefined ? K('del_doc_' + a._idx, 'حذف', false) : `${a.file ? '<span class="text-muted">هيترفع مع الحفظ</span>' : ''}<button type="button" class="btn btn-o !py-0.5 !px-2 text-xs text-error" data-rm-doc="${a._stagedIdx}">إزالة</button>`}
             </div>`).join('')
           : '<div class="text-xs text-muted">لا توجد مستندات مضافة.</div>';
       };
       renderDocs();
+      f.elements.name.addEventListener('change', renderDocs);
       docsBox.addEventListener('click', ev => {
         const rm = ev.target.closest('[data-rm-doc]');
         if (!rm) return;
-        const j = Number(rm.dataset.rmDoc);
-        if (!Number.isNaN(j)) { stagedDocs.splice(j, 1); renderDocs(); }
+        stagedDocs.splice(Number(rm.dataset.rmDoc), 1); renderDocs();
       });
-      docFiles?.addEventListener('change', async () => {
-        const files = [...(docFiles.files || [])].filter(x => x && x.size);
-        if (!files.length) return;
-        const opName = f.elements.name.value.trim();
-        if (!opName) { docStatus.textContent = 'اكتب اسم العملية الأول.'; docFiles.value = ''; return; }
-        if (!docTitle.value.trim()) { docStatus.textContent = 'اكتب اسم المستند الأول، وبعدين اختار الملف.'; docFiles.value = ''; docTitle.focus(); return; }
-        uploading = true; docStatus.textContent = '⏳ جاري رفع المستندات...';
-        try {
-          for (const file of files) {
-            const title = docTitle.value.trim();
-            const up = await upload(file, { folder: [opName], base: title });
-            stagedDocs.push({ kind: 'doc', title, name: up.name, url: up.url, by: me.name });
-          }
-          renderDocs(); docStatus.textContent = `✅ تم رفع ${files.length} مستند`; docTitle.value = ''; docFiles.value = '';
-        } catch (e) { docStatus.textContent = `❌ ${e?.message || 'فشل الرفع'}`; }
-        finally { uploading = false; }
+      docFiles.addEventListener('change', () => {
+        const files = [...docFiles.files].filter(x => x && x.size);
+        for (const file of files) if (!tooBig(file)) stagedDocs.push({ kind: 'doc', title: docTitle.value.trim(), file, name: file.name });
+        docStatus.textContent = files.some(tooBig) ? '❌ الملف أكبر من 10 ميجا.' : '';
+        docTitle.value = ''; docFiles.value = ''; renderDocs();
       });
-      docUploader = { getDocs: () => stagedDocs, isUploading: () => uploading };
+      docUploader = { flush: async opName => {
+        for (const [i, a] of stagedDocs.entries()) {
+          if (!a.file) continue;
+          busy(f, 'جاري رفع المستندات...');
+          try {
+            const up = await upload(a.file, { folder: [opName], base: a.title || 'ملف ' + opName });
+            stagedDocs[i] = { kind: 'doc', title: a.title || up.name.replace(/\.[^.]+$/, ''), name: up.name, url: up.url, by: me.name };
+          } finally { busy(f, 'حفظ'); }
+          renderDocs();
+        }
+        return stagedDocs;
+      } };
 
       if (!isOwner) return;
       bindStepOrder(f, [['f_ins', 'f_docs'], ['f_labor', 'f_docs'], ['f_opened', 'f_ins']]);
-      const metaBox = $('#file-meta-fields', f), pricingBox = $('#pricing-fields', f), lockedNote = $('#file-locked-note', f);
       const openedChk = f.elements.f_opened_done, insChk = f.elements.f_ins_done;
       const syncVisibility = () => {
-        if (openedChk?.checked && insChk && !insChk.checked) openedChk.checked = false;
-        const isOpened = !!openedChk?.checked;
-        const priced = isOpened || !!f.elements.f_docs_done?.checked;
-        if (metaBox) metaBox.hidden = !isOpened;
-        $('#pct-field', f).hidden = !priced;
-        pricingBox.hidden = !priced;
-        if (lockedNote) lockedNote.hidden = isOpened;
-        if (!priced) return;
-        if (pricingBox.innerHTML) return;
-        const mode = op.pricingMode === 'combined' ? 'combined' : 'separate';
-        const num_ = (n, l, v) => F(n, l, v, 'number', 'min="0" step="0.01"');
-        pricingBox.innerHTML = grid(S('pricingMode', 'سعر التأمينات والعمالة', [['separate', 'كل واحد لوحده'], ['combined', 'سوا بمبلغ واحد']], mode) +
-          `<div data-price="combined" ${mode === 'combined' ? '' : 'hidden'}>${num_('priceCombined', 'سعر التأمينات والعمالة سوا', op.priceCombined)}</div>` +
-          `<div data-price="separate" ${mode === 'separate' ? '' : 'hidden'}>${num_('priceIns', 'سعر التأمينات', op.priceIns)}</div>` +
-          `<div data-price="separate" ${mode === 'separate' ? '' : 'hidden'}>${num_('priceLabor', 'سعر العمالة', op.priceLabor)}</div>`);
-        f.elements.pricingMode.addEventListener('change', ev => $$('[data-price]', pricingBox).forEach(b => { b.hidden = b.dataset.price !== ev.target.value; }));
+        if (openedChk.checked && !insChk.checked) openedChk.checked = false;
+        const on = { opened: openedChk.checked, ins: openedChk.checked || insChk.checked, docs: openedChk.checked || f.elements.f_docs_done.checked };
+        $$('[data-need]', f).forEach(w => { w.hidden = !on[w.dataset.need]; });
+        $('#file-locked-note', f).hidden = on.opened;
+        const m = f.elements.pricingMode.value;
+        $$('[data-price]', f).forEach(w => { w.hidden = w.dataset.price !== m; });
+        const price = m === 'combined' ? safeNum(f.elements.priceCombined.value) : safeNum(f.elements.priceIns.value);
+        $('#fee-now', f).hidden = on.docs || !f.elements.hasFileFee.checked || price <= 0;
       };
       syncVisibility();
-      f.addEventListener('change', syncVisibility);
+      f.addEventListener('change', syncVisibility); f.addEventListener('input', syncVisibility);
     }
   );
 }
@@ -368,7 +403,6 @@ function addExtractForm(op, req = null) {
       (isOwner ? F('notes', 'ملاحظات', p.notes || '') : '')
     ) + fileInputs(['extract']) + (isOwner ? feeFields({}, op) : ''),
     async d => {
-      if (uploader?.isUploading()) return 'استنى لحد ما يخلص رفع الملف.';
       const n = String(d.get('num')).trim(), type = d.get('type');
       const id = `${op.id}_${encodeURIComponent(type)}_${encodeURIComponent(n)}`;
       if (db.extracts.some(e => e.id !== live?.id && e.opId === op.id && e.type === type && String(e.num).trim() === n)) return 'المستخلص ده متسجل قبل كده بنفس النوع.';
@@ -376,10 +410,11 @@ function addExtractForm(op, req = null) {
       const value = safeNum(d.get('value'));
       const mode = d.get('mode') === 'incl' ? 'incl' : 'excl';
       const valueExclVat = mode === 'incl' ? r2(value / (1 + safeNum(db.rates.vat) / 100)) : r2(value);
+      const attachments = await uploader.flush();
       const rec = {
         id, opId: op.id, num: n, type, valueMode: mode, valueExclVat,
         startDate: d.get('startDate'), endDate: d.get('endDate'), knownDate: d.get('knownDate'),
-        notes: isOwner ? d.get('notes') : '', rates: db.rates, attachments: uploader?.getStaged() || [],
+        notes: isOwner ? d.get('notes') : '', rates: db.rates, attachments,
         createdBy: req ? req.by : isOwner ? 'owner' : me.uid, createdByName: req ? req.byName : me.name, createdAt: req ? req.at : new Date().toISOString()
       };
       if (!isOwner) {
@@ -387,7 +422,7 @@ function addExtractForm(op, req = null) {
         if (!live) await trashUnused(uploader?.getRemoved() || []);
         return;
       }
-      Object.assign(rec, readFees(d));
+      Object.assign(rec, readFees(d, op));
       /* لو غيرت الرقم أو النوع وإنت بتراجع، اسم الملف يتغير */
       if (req && fileBase_('extract', rec) !== fileBase_('extract', p))
         rec.attachments = await Promise.all(rec.attachments.map(async a => ({ ...a, name: (await renameFile(a.url, fileBase_(a.kind, rec))) || a.name })));
@@ -398,11 +433,8 @@ function addExtractForm(op, req = null) {
     },
     f => {
       f.initialStaged = p.attachments || [];
-      uploader = bindInstantUploads(f, kind => {
-        const n = f.elements.num.value.trim();
-        return n ? { folder: [op.name], base: fileBase_(kind, { num: n, type: f.elements.type.value }) } : 'اكتب رقم المستخلص الأول.';
-      });
-      if (isOwner) bindFeeMode(f);
+      uploader = bindUploads(f, kind => ({ folder: [op.name], base: fileBase_(kind, { num: f.elements.num.value.trim(), type: f.elements.type.value }) }));
+      if (isOwner) bindFees(f, op);
     }
   );
 }
@@ -442,7 +474,6 @@ function editExtractForm(e) {
     stepRow('cert', 'اتقدمت الشهادات في الجهاز', e.cert) + '<b>المرفقات</b>' +
     fileLinks(e.attachments) + (e.attachments || []).map((a, i) => K('del_' + i, `امسح: ${ATTACH[a.kind] || a.kind} — ${esc(a.name)}`, false)).join('') + fileInputs(['extract', 'insurance', 'labor']),
     async d => {
-      if (uploader?.isUploading()) return 'استنى لحد ما يخلص رفع الملف.';
       const insSteps = iSteps.map((_, i) => readStep(d, 'i' + i)), laborSteps = lSteps.map((_, i) => readStep(d, 'l' + i));
       const skipped = a => a.some((s, i) => s.done && i && !a[i - 1].done);
       if (skipped(insSteps) || skipped(laborSteps)) return 'المراحل لازم تكون بالترتيب.';
@@ -452,7 +483,8 @@ function editExtractForm(e) {
       const mode = d.get('mode') === 'incl' ? 'incl' : 'excl';
       const valueExclVat = mode === 'incl' ? r2(rawVal / (1 + vatRate / 100)) : r2(rawVal);
       const keptOld = (e.attachments || []).filter((a, i) => !d.has('del_' + i));
-      const rec = { ...e, valueMode: mode, valueExclVat, ...(me.owner ? readFees(d) : {}), insExtractNo: d.get('insExtractNo') || '', insSteps, laborSteps, cert: readStep(d, 'cert'), attachments: [...keptOld, ...(uploader?.getStaged() || [])] };
+      const added = await uploader.flush();
+      const rec = { ...e, valueMode: mode, valueExclVat, ...(me.owner ? readFees(d, op) : {}), insExtractNo: d.get('insExtractNo') || '', insSteps, laborSteps, cert: readStep(d, 'cert'), attachments: [...keptOld, ...added] };
       for (const k of ['knownDate', 'startDate', 'endDate', 'notes', 'insCode', 'insRequired', 'insPaid', 'insExtra', 'insTarget', 'laborCode', 'laborRequired', 'laborPaid', 'laborExtra', 'laborTarget']) rec[k] = d.get(k) || '';
       if (!me.owner && e.createdBy === 'owner') {
         await submitApproval('edit_extract', 'extracts', rec.id, rec, `تعديل ${safeExtLabel(rec)}`);
@@ -463,8 +495,8 @@ function editExtractForm(e) {
       await addLog('تحديث مستخلص', `${op.name} — ${safeExtLabel(rec)} — ${safeExtractStatus(rec).text}`);
     },
     f => {
-      uploader = bindInstantUploads(f, kind => ({ folder: [op.name], base: fileBase_(kind, e) }));
-      if (me.owner) bindFeeMode(f);
+      uploader = bindUploads(f, kind => ({ folder: [op.name], base: fileBase_(kind, e) }));
+      if (me.owner) bindFees(f, op);
       bindStepOrder(f, [...iSteps.slice(1).map((_, i) => ['i' + (i + 1), 'i' + i]), ['l0', 'i1'], ...lSteps.slice(1).map((_, i) => ['l' + (i + 1), 'l' + i]), ['cert', 'i5']]);
     }
   );
@@ -584,16 +616,17 @@ function editAlloc(id) {
     if (x) x.remaining = r2(x.remaining + i.remaining); else by.set(i.id, { ...i, remaining: r2(i.remaining + (mine.get(i.id) || 0)) });
   });
   const lines = [...by.values()].filter(l => l.remaining > 0.009 || mine.has(l.id));
-  form(`توزيع دفعة ${safeMoney(p.amount)}`, `${linesHtml(lines)}<div id="pay-summary" class="text-xs bg-low rounded p-2 flex flex-wrap gap-3"></div>`,
+  const amountIn = f => r2(safeNum(f.elements.amount.value));
+  form('تعديل دفعة', `${grid(F('amount', 'المبلغ', p.amount, 'number', 'required min="0.01" step="0.01"') + F('date', 'التاريخ', p.date, 'date', 'required') + F('note', 'ملاحظة', p.note))}<b>متوزعة على:</b>${linesHtml(lines)}<div id="pay-summary" class="text-xs bg-low rounded p-2 flex flex-wrap gap-3"></div>`,
     async d => {
-      const r = readLines(d, lines, safeNum(p.amount));
+      const amount = r2(safeNum(d.get('amount'))), r = readLines(d, lines, amount);
       if (r.error) return r.error;
-      await save('payments', { ...p, allocations: r.list });
-      await addLog('تعديل توزيع دفعة', `${safeMoney(p.amount)} ج.م`);
+      await save('payments', { ...p, amount, date: d.get('date'), note: d.get('note') || '', allocations: r.list });
+      await addLog('تعديل دفعة', `${safeMoney(amount)} ج.م يوم ${dmy(d.get('date'))}`);
     },
     f => {
       lines.forEach((l, n) => { const v = mine.get(l.id); if (!v) return; f.elements['pick_' + n].checked = true; f.elements['amt_' + n].disabled = false; f.elements['amt_' + n].value = v; });
-      bindLines(f, lines, () => safeNum(p.amount));
+      bindLines(f, lines, () => amountIn(f));
     }
   );
 }
@@ -603,18 +636,20 @@ function invoiceForm(inv) {
   const others = db.invoices.filter(i => i.type !== 'statement' && i.id !== inv?.id);
   const billed = {};
   others.forEach(i => i.items.forEach(x => { billed[x.id] = r2((billed[x.id] || 0) + safeNum(x.amount)); }));
-  const avail = safeStatement(db, inv ? 'all' : scope).items.map(i => ({ id: i.id, opId: i.opId, opName: i.opName, label: i.label, amount: r2(i.amount - (billed[i.id] || 0)) })).filter(i => i.amount > 0.009);
-  const rows = [...(inv?.items || []).map(x => ({ ...x, on: true, max: avail.find(a => a.id === x.id)?.amount })), ...avail.filter(a => !inv?.items.some(x => x.id === a.id)).map(a => ({ ...a, on: !inv, max: a.amount }))];
+  const avail = safeStatement(db, inv ? 'all' : scope).items.map(i => ({ id: i.id, opId: i.opId, opName: i.opName, label: i.label, date: i.date, amount: r2(i.amount - (billed[i.id] || 0)) })).filter(i => i.amount > 0.009);
+  const rows = [...(inv?.items || []).map(x => { const a = avail.find(v => v.id === x.id); return { ...x, date: x.date || a?.date || '', orig: x.orig ?? x.amount, on: true, max: a?.amount }; }), ...avail.filter(a => !inv?.items.some(x => x.id === a.id)).map(a => ({ ...a, orig: a.amount, on: !inv, max: a.amount }))];
+  const nextNo = Math.max(0, ...others.map(i => Number(String(i.no).match(/^\d+$/)?.[0] || 0)), others.length) + 1;
   const totals = d => { let chosen = 0; const rest = [];
     rows.forEach((r, n) => { const v = d.has('x' + n) ? r2(safeNum(d.get('amt' + n))) : 0; chosen = r2(chosen + v); const left = r2((r.max ?? r.amount) - v); if (left > 0.009) rest.push({ id: r.id, amount: left }); });
     return { chosen, rest, restTotal: r2(rest.reduce((t, x) => t + x.amount, 0)) }; };
   form(inv ? 'تعديل فاتورة' : 'إصدار فاتورة',
-    grid(F('no', 'رقم / اسم الفاتورة', inv?.no || `INV-${new Date().getFullYear()}-${String(others.length + 1).padStart(3, '0')}`, 'text', 'required') + F('date', 'التاريخ', inv?.date || today(), 'date', 'required') + F('notes', 'ملاحظات', inv?.notes)) +
-    (rows.map((r, n) => `<div class="pay-line bg-low rounded p-2">${K('x' + n, `<b>${esc(r.opName)}</b>`, r.on)}<input class="ctl" type="number" step="0.01" min="0" name="amt${n}" value="${esc(r.amount)}"><input class="ctl wide" name="lbl${n}" value="${esc(r.label)}"></div>`).join('') || '<div class="text-muted">مفيش شغل خلص ومتعملش له فاتورة.</div>') +
+    grid(F('no', 'رقم الفاتورة', inv?.no || nextNo, 'text', 'required') + F('date', 'التاريخ', inv?.date || today(), 'date', 'required') + F('notes', 'ملاحظات', inv?.notes)) +
+    (rows.map((r, n) => `<div class="pay-line bg-low rounded p-2">${K('x' + n, `<b>${esc(r.opName)}</b>${r.date ? ` <span class="text-xs text-muted">خلص ${esc(dmy(r.date))}</span>` : ''}`, r.on)}<input class="ctl" type="number" step="0.01" min="0" name="amt${n}" value="${esc(r.amount)}" readonly><input class="ctl wide" name="lbl${n}" value="${esc(r.label)}">
+      <div class="wide flex gap-2 items-center flex-wrap"><button type="button" class="btn btn-o !py-0.5 !px-2 text-xs" data-unlock="${n}">تعديل السعر</button>${Math.abs(r.amount - r.orig) > 0.009 ? `<span class="text-xs text-error">السعر الأصلي ${safeMoney(r.orig)} (باين ليك بس)</span>` : ''}</div></div>`).join('') || '<div class="text-muted">مفيش شغل خلص ومتعملش له فاتورة.</div>') +
     `<div id="inv-total" class="font-semibold"></div><div id="inv-rest" hidden>${S('restMode', '', [['due', 'الباقي يفضل ضمن الشغل اللي خلص'], ['defer', 'الباقي يتنقل للي مخلصش (في الفرونت بس)']], inv?.deferred?.length ? 'defer' : 'due')}</div>` +
     K('visible', 'ظاهرة في الفرونت', inv ? inv.visible : true),
     async d => {
-      const items = rows.map((r, n) => d.has('x' + n) ? { id: r.id, opId: r.opId, opName: r.opName, label: String(d.get('lbl' + n)).trim() || r.label, amount: r2(safeNum(d.get('amt' + n))) } : null).filter(x => x && x.amount > 0);
+      const items = rows.map((r, n) => d.has('x' + n) ? { id: r.id, opId: r.opId, opName: r.opName, label: String(d.get('lbl' + n)).trim() || r.label, date: r.date || '', orig: r.orig, amount: r2(safeNum(d.get('amt' + n))) } : null).filter(x => x && x.amount > 0);
       if (!items.length) return 'اختار بند واحد على الأقل.';
       const t = totals(d);
       const rec = { id: inv?.id || uid('inv'), type: 'invoice', no: d.get('no'), notes: d.get('notes'), date: d.get('date'), items, total: t.chosen, deferred: d.get('restMode') === 'defer' ? t.rest : [], visible: d.has('visible') };
@@ -623,6 +658,11 @@ function invoiceForm(inv) {
     f => {
       const show = () => { const t = totals(new FormData(f)); $('#inv-total', f).textContent = `إجمالي الفاتورة: ${safeMoney(t.chosen)} — الباقي من اللي خلص: ${safeMoney(t.restTotal)}`; $('#inv-rest', f).hidden = t.restTotal <= 0.009; };
       f.addEventListener('input', show); f.addEventListener('change', show); show();
+      f.addEventListener('click', async ev => {
+        const b = ev.target.closest('[data-unlock]'); if (!b) return;
+        if (!await confirmBox('السعر ده متحدد من المستخلص. عايز تغيره في الفاتورة دي؟', 'أيوه غيّره')) return;
+        const el = f.elements['amt' + b.dataset.unlock]; el.readOnly = false; el.focus(); el.select();
+      });
     }
   );
 }
@@ -631,8 +671,8 @@ function invoiceForm(inv) {
 function statementForm(st) {
   form(st ? 'تعديل كشف حساب' : 'كشف حساب عن مدة',
     grid(F('no', 'اسم الكشف', st?.no || 'كشف حساب', 'text', 'required') + S('scope', 'العملية', [['all', 'كل العمليات'], ...db.ops.map(o => [o.id, o.name])], st?.scope || scope) +
-      F('from', 'من تاريخ (فاضي = من الأول)', st?.from, 'date') + F('to', 'إلى تاريخ', st?.to || today(), 'date') + F('notes', 'ملاحظات', st?.notes)) +
-    K('visible', 'ظاهر في الفرونت', st ? st.visible : false) + '<div class="text-xs text-secondary">لما تحفظ، الكشف بيتحسب من جديد بالأرقام الحالية.</div>',
+      F('from', 'من تاريخ (فاضي = من الأول)', st?.from, 'date') + F('to', 'إلى تاريخ (فاضي = لحد دلوقتي)', st?.to || '', 'date') + F('notes', 'ملاحظات', st?.notes)) +
+    K('visible', 'ظاهر في الفرونت', st ? st.visible : false) + '<div class="text-xs text-secondary">الكشف بيتحدث لوحده: أي دفعة أو شغل تضيفه أو تعدله أو تمسحه في المدة دي يسمع فيه.</div>',
     async d => {
       const from = d.get('from'), to = d.get('to');
       if (from && to && from > to) return 'تاريخ البداية بعد النهاية.';
@@ -693,20 +733,20 @@ function opsView(archived = false) {
   return head(archived ? 'أرشيف العمليات' : 'العمليات والمستخلصات') + `<div class="flex gap-2 flex-wrap mb-3">${!archived && (can('manage') || can('addOp')) ? btn('new-op', '+ إضافة عملية', '', '') : ''}${!archived && me.owner ? btn('rates', 'تعديل النسب') : ''}</div>
   <div class="grid md:grid-cols-3 gap-2 mb-3">${ops.map(o => `<button class="card text-right ${o.id === opId ? '!border-primary !bg-mid' : ''}" data-act="pick" data-id="${esc(o.id)}"><b>${esc(o.name)}</b><div class="text-muted">${esc(o.location)} — ${esc(o.pct)}%</div></button>`).join('') || empty(archived ? 'الأرشيف فاضي.' : 'لا توجد عمليات.')}</div>
   ${op ? `<div class="flex gap-2 flex-wrap mb-2">${!archived && can('addExtract') ? btn('new-ext', '+ إضافة مستخلص', op.id, '') : ''}${(can('manage') || can('edit')) ? btn('edit-op', 'تعديل العملية', op.id) : ''}${(me.owner || can('manage')) ? btn(archived ? 'unarchive' : 'archive', archived ? 'رجوع من الأرشيف' : 'أرشفة', op.id) : ''}${me.owner ? btn('del-op', 'حذف العملية', op.id, 'btn-d') : ''}</div>
-  <div class="card !p-0">${table(['المستخلص', 'بدون ضريبة', 'شامل الضريبة', 'التأمينات', 'العمالة', 'الحالة', 'أضافه', 'إجراء'], list.map(e => { const x = safeEstimates(e, op, db.rates); return `<tr><td>${esc(safeExtLabel(e))}<div>${attachLinks(e)}</div></td><td class="num">${safeMoney(x.excl)}</td><td class="num">${safeMoney(x.incl)}</td><td class="num">${safeMoney(x.ins)}</td><td class="num">${safeMoney(x.labor)}</td><td>${chip(safeExtractStatus(e))}</td><td>${esc(e.createdByName)}</td><td class="whitespace-nowrap">${can('edit') ? btn('edit-ext', 'متابعة وتعديل', e.id) : ''} ${me.owner ? btn('del-ext', 'حذف', e.id, 'btn-d') : ''}</td></tr>`; }))}</div>` : ''}`;
+  <div class="card !p-0">${table(['المستخلص', 'بدون ضريبة', 'شامل الضريبة', 'التأمينات', 'العمالة', 'الحالة', 'أضافه', 'إجراء'], list.map(e => { const x = safeEstimates(e, op, db.rates); return `<tr><td>${esc(safeExtLabel(e))}<div>${attachLinks(e)}</div></td><td class="num">${safeMoney(x.excl)}</td><td class="num">${safeMoney(x.incl)}</td><td class="num">${safeMoney(x.ins)}</td><td class="num">${safeMoney(x.labor)}</td><td>${chip(safeExtractStatus(e))}${me.owner && e.feeChange ? `<div class="text-xs text-error">⚠️ السعر مختلف عن العقد${e.feeReason ? ': ' + esc(e.feeReason) : ''}</div>` : ''}</td><td>${esc(e.createdByName)}</td><td class="whitespace-nowrap">${can('edit') ? btn('edit-ext', 'متابعة وتعديل', e.id) : ''} ${me.owner ? btn('del-ext', 'حذف', e.id, 'btn-d') : ''}</td></tr>`; }))}</div>` : ''}`;
 }
 
 function accView() {
   const s = safeStatement(db, scope);
   const extraNote = s.unallocated > 0.009 ? `<div class="bg-info text-on-info rounded p-2 mb-3">فيه رصيد <b>${safeMoney(s.unallocated)}</b> ج.م مش محسوب على أي مستخلص.</div>` : '';
-  const docs = type => db.invoices.filter(i => (i.type === 'statement') === (type === 'statement'));
-  const docRows = type => docs(type).map(i => `<tr><td>${esc(i.no)}</td><td class="num">${esc(dmy(i.date))}</td><td class="num">${type === 'statement' ? balanceLabel(i.balance) + ': ' + safeMoney(Math.abs(i.balance)) : safeMoney(i.total)}</td><td>${i.visible ? 'ظاهر' : 'مخفي'}</td><td class="whitespace-nowrap">${btn('print-inv', '🖨 طباعة', i.id)} ${can('manage') ? btn('edit-inv', 'تعديل', i.id) + ' ' + btn('toggle-inv', i.visible ? 'إخفاء' : 'إظهار', i.id) + ' ' + btn('del-inv', 'حذف', i.id, 'btn-d') : ''}</td></tr>`);
+  const docs = type => db.invoices.filter(i => (i.type === 'statement') === (type === 'statement')).map(liveDoc);
+  const docRows = type => docs(type).map(i => `<tr><td>${esc(i.no)}${type !== 'statement' && i.items.some(x => x.orig !== undefined && Math.abs(x.amount - x.orig) > 0.009) ? ' <span class="chip bg-warning text-on-warning">السعر متعدل</span>' : ''}</td><td class="num">${esc(dmy(i.date))}</td><td class="num">${type === 'statement' ? balanceLabel(i.balance) + ': ' + safeMoney(Math.abs(i.balance)) : safeMoney(i.total)}</td><td>${i.visible ? 'ظاهر' : 'مخفي'}</td><td class="whitespace-nowrap">${btn('print-inv', '🖨 طباعة', i.id)} ${can('manage') ? btn('edit-inv', 'تعديل', i.id) + ' ' + btn('toggle-inv', i.visible ? 'إخفاء' : 'إظهار', i.id) + ' ' + btn('del-inv', 'حذف', i.id, 'btn-d') : ''}</td></tr>`);
   const free = scope === 'all' ? 0 : safeStatement(db, 'all').unallocated;
   const freeNote = free > 0.009 && s.balance > 0 ? `<div class="bg-info text-on-info rounded p-2 mb-3">فيه رصيد <b>${safeMoney(free)}</b> لسه ما اتوزعش. لو اتحسب على العملية دي الباقي يبقا <b>${safeMoney(Math.max(0, r2(s.balance - free)))}</b> — دوس «توزيع الرصيد» من الحساب المجمع.</div>` : '';
   return head('كشف الحساب والفواتير') + `<div class="flex gap-2 flex-wrap mb-3"><select id="scope" class="ctl !pl-8"><option value="all">حساب مجمع للكل</option>${db.ops.map(o => `<option value="${esc(o.id)}" ${o.id === scope ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select>
     ${can('manage') ? btn('pay', 'تسجيل دفعة', '', 'btn-t') + (s.unallocated > 0.009 ? btn('settle', 'توزيع الرصيد') : '') + btn('invoice', 'إصدار فاتورة', '', '') + btn('statement', 'كشف حساب عن مدة') : ''}${btn('print-st', '🖨 طباعة')}</div>
-  ${extraNote}${freeNote}${accountHtml(s)}
-  <h2 class="st-title">إدارة الدفعات</h2><div class="card !p-0 mb-3">${table(['التاريخ', 'المبلغ', 'إجراء'], s.payments.map(p => `<tr><td class="num">${esc(dmy(p.date))}</td><td class="num">${safeMoney(p.amount)}</td><td>${can('manage') ? btn('alloc', 'تعديل التوزيع', p.id) : ''} ${can('manage') && !p.shared ? btn('del-pay', 'حذف', p.id, 'btn-d') : ''}</td></tr>`), 'لا توجد دفعات.')}</div>
+  ${extraNote}${freeNote}${accountHtml(s, undefined, { payments: false })}
+  <h2 class="st-title">الدفعات</h2><div class="card !p-0 mb-3">${table(['التاريخ', 'المبلغ', 'راحت في', 'إجراء'], s.payments.map(p => `<tr><td class="num">${esc(dmy(p.date))}</td><td class="num">${safeMoney(p.amount)}</td><td>${esc(p.to || '—')}${p.note ? `<div class="text-xs text-muted">${esc(p.note)}</div>` : ''}</td><td>${can('manage') ? btn('alloc', 'تعديل', p.id) : ''} ${can('manage') && !p.shared ? btn('del-pay', 'حذف', p.id, 'btn-d') : ''}</td></tr>`), 'لا توجد دفعات.')}</div>
   <h2 class="font-head font-semibold my-2">الفواتير</h2><div class="card !p-0 mb-3">${table(['الفاتورة', 'التاريخ', 'الإجمالي', 'الفرونت', ''], docRows('invoice'), 'لا توجد فواتير.')}</div>
   <h2 class="font-head font-semibold my-2">كشوف الحساب</h2><div class="card !p-0">${table(['الكشف', 'التاريخ', 'الرصيد', 'الفرونت', ''], docRows('statement'), 'لا توجد كشوف.')}</div>`;
 }
@@ -875,7 +915,7 @@ const ACTIONS = {
   'edit-inv': id => { const i = db.invoices.find(x => x.id === id); return i.type === 'statement' ? statementForm(i) : invoiceForm(i); },
   archive: id => setArchived(id, true), unarchive: id => setArchived(id, false),
   'cancel-req': async id => { const r = db.requests.find(x => x.id === id); if (!await ask('تحذف الطلب ده من طلباتك؟')) return; await remove('requests', id); await addLog('حذف طلب', r.summary); await trashUnused(urlsOf(r.payload), id); },
-  'del-pay': async id => { if (!await ask('تمسح الدفعة؟')) return; await remove('payments', id); await addLog('حذف دفعة', ''); },
+  'del-pay': async id => { const p = db.payments.find(x => x.id === id); if (!await ask('تمسح الدفعة؟')) return; await remove('payments', id); await addLog('حذف دفعة', `${safeMoney(p.amount)} ج.م يوم ${dmy(p.date)}`); },
   'print-st': () => printStatement(scope === 'all' ? 'حساب مجمع' : (opById(scope)?.name || 'كشف حساب'), safeStatement(db, scope)),
   'print-inv': id => printInvoice(db.invoices.find(i => i.id === id)),
   'toggle-inv': async id => { const i = db.invoices.find(x => x.id === id); await save('invoices', { ...i, visible: !i.visible }); await addLog('ظهور فاتورة', i.no); },
