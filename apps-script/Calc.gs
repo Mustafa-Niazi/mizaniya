@@ -30,11 +30,16 @@ function opFee(op) {
   if (!op) return 0;
   return op.pricingMode === 'combined' ? num(op.priceCombined) : num(op.priceIns) + num(op.priceLabor);
 }
-/* أتعاب فتح الملف: بتتحسب من أول ما الورق يبقى معايا، و"تخلص" لما الملف يتفتح */
+/* أتعاب فتح الملف: بتتحسب من أول ما الورق يبقى معايا (أو تعلّم «احسبها من دلوقتي»)، و"تخلص" لما الملف يتفتح.
+   ولو السعر «سوا» تخلص لما التأمينات والعمالة الاتنين يتعملوا */
 function fileFee(op) {
   var st = (op && op.fileSteps) || {};
-  if (!op || op.hasFileFee === false || !((st.docs && st.docs.done) || (st.opened && st.opened.done))) return 0;
+  if (!op || op.hasFileFee === false || !(op.feeNow || (st.docs && st.docs.done) || (st.opened && st.opened.done))) return 0;
   return op.pricingMode === 'combined' ? num(op.priceCombined) : num(op.priceIns);
+}
+function fileDone(op) {
+  var st = (op && op.fileSteps) || {};
+  return !!(st.opened && st.opened.done && (op.pricingMode !== 'combined' || (st.labor && st.labor.done)));
 }
 function stepDone(arr, i) { return !!(arr && arr[i] && arr[i].done); }
 function extractStatus(e) {
@@ -186,8 +191,9 @@ function statement(db, opId, defer) {
   }
   ops.forEach(function (op) {
     var f = fileFee(op);
-    var opened = !!(op.fileSteps && op.fileSteps.opened && op.fileSteps.opened.done);
-    if (f > 0) push('file:' + op.id, op, 'رسوم فتح الملف', opened ? r2Calc(f) : 0, '', opened ? 0 : r2Calc(f), '', (opened && op.fileSteps.opened.date) || '');
+    var opened = fileDone(op);
+    var openedOn = opened ? [op.fileSteps.opened.date, op.pricingMode === 'combined' ? op.fileSteps.labor.date : ''].sort().pop() : '';
+    if (f > 0) push('file:' + op.id, op, 'رسوم فتح الملف', opened ? r2Calc(f) : 0, '', opened ? 0 : r2Calc(f), '', openedOn || '');
     allExtracts.filter(function (e) { return e && e.opId === op.id; }).sort(extOrder).forEach(function (e) {
       var fee = extractFee(e, op);
       push(e.id, op, extLabel(e), fee.ready, fee.readyKind, r2Calc(fee.full - fee.ready), fee.pendingKind, doneDate(e));
