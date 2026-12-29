@@ -117,8 +117,9 @@ function doPost(e) {
     var user = whoIs(body.idToken);
     if (!user) return json({ error: 'سجل دخول تاني' });
     if (body.action === 'setPassword') return setPassword(user, body);
-    if (body.action === 'ping') return json({ ok: true, v: 3 });
-    if (body.action === 'trash' || body.action === 'rename') return manageFile(user, body);
+    if (body.action === 'ping') return json({ ok: true, v: 4 });
+    if (body.action === 'trash' || body.action === 'rename' || body.action === 'place') return manageFile(user, body);
+    if (body.action === 'trashFolder' || body.action === 'renameFolder') return manageFolder(user, body);
     if (String(user.email).toLowerCase() !== OWNER_EMAIL.toLowerCase()) {
       var doc = api('users/' + user.localId);
       var u = doc && fields(doc.fields);
@@ -200,9 +201,39 @@ function manageFile(user, body) {
     if (!u || u.disabled || !u.perms.edit) return json({ error: 'مالكش صلاحية' });
   }
   if (body.action === 'trash') { file.setTrashed(true); return json({ ok: true }); }
+  if (body.action === 'place') return placeFile(file, body);
   var ext = (file.getName().match(/\.[^.]+$/) || [''])[0], base = clean(body.base);
   if (file.getName().replace(/\.[^.]+$/, '') !== base) file.setName(freeName(file.getParents().next(), base, ext));
   return json({ ok: true, name: file.getName() });
+}
+
+/* ينقل الملف لفولدره ويسميه */
+function placeFile(file, body) {
+  var lock = LockService.getScriptLock(); lock.waitLock(30000);
+  try {
+    var folder = folderFor(body.folder || []), parents = file.getParents();
+    var here = parents.hasNext() && parents.next().getId() === folder.getId();
+    var ext = (file.getName().match(/\.[^.]+$/) || [''])[0], base = clean(body.base);
+    var named = file.getName().replace(/( \(\d+\))?\.[^.]+$/, '') === base;
+    if (!here || !named) file.setName(freeName(folder, base, ext));
+    if (!here) file.moveTo(folder);
+    return json({ ok: true, name: file.getName() });
+  } finally { lock.releaseLock(); }
+}
+/* فولدر العقد: يتمسح لما العقد يتمسح (للمالك)، ويتسمى من جديد لما اسمه يتغير */
+function manageFolder(user, body) {
+  if (!isOwnerUser(user)) {
+    var doc = api('users/' + user.localId), u = doc && fields(doc.fields);
+    if (body.action === 'trashFolder' || !u || u.disabled || !u.perms.edit) return json({ error: 'مالكش صلاحية' });
+  }
+  if (!body.name) return json({ error: 'اسم العقد فاضي' });
+  var root = child(DriveApp.getRootFolder(), 'الميزانية'), it = root.getFoldersByName(clean(body.name));
+  while (it.hasNext()) {
+    var folder = it.next();
+    if (body.action === 'trashFolder') folder.setTrashed(true);
+    else if (body.to) folder.setName(clean(body.to));
+  }
+  return json({ ok: true });
 }
 
 /* شغلها مرة واحدة: بتنقل المرفقات القديمة للفولدرات الجديدة (اللينكات بتفضل شغالة) */
@@ -223,11 +254,11 @@ function organizeFiles() {
   }
   list('ops').forEach(function (o) {
     ops[o.id] = o.name;
-    (o.docFiles || []).forEach(function (d) { move(d, [o.name], d.title || 'مستند'); });
+    (o.docFiles || []).forEach(function (d) { move(d, [o.name], d.title || 'عقد'); });
   });
   list('extracts').forEach(function (e) {
     if (!ops[e.opId]) return;
-    (e.attachments || []).forEach(function (a) { move(a, [ops[e.opId]], fileBase(a.kind, e)); });
+    (e.attachments || []).forEach(function (a) { move(a, [ops[e.opId], subFolder(a.kind)], a.title || fileBase(a.kind, e)); });
   });
 }
 

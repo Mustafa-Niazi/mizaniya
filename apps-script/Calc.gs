@@ -137,8 +137,10 @@ function excessText(r) {
 function fileBase(kind, e) {
   var n = String((e && e.num) || '').trim();
   var name = (n.indexOf('مستخلص') >= 0 ? n : 'مستخلص ' + n) + (e && e.type && e.type !== 'جاري' ? ' ' + e.type : '');
-  return kind === 'extract' ? name : name + ' - ' + (kind === 'labor' ? 'شهادة عمالة' : 'شهادة تأمينات');
+  return kind === 'extract' ? name : (kind === 'labor' ? 'شهادة عمالة' : 'شهادة تأمينات') + ' ' + name;
 }
+/* جوه فولدر العقد: مستخلصات / تأمينات / عمالة */
+function subFolder(kind) { return kind === 'extract' ? 'مستخلصات' : kind === 'labor' ? 'عمالة' : 'تأمينات'; }
 /* الدفعة راحت فين. only = مجموعة البنود المطلوبة (لكشف عملية واحدة) */
 function paymentTo(db, p, only) {
   var names = {};
