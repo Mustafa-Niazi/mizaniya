@@ -52,7 +52,21 @@ dialog form{overflow-x:hidden}dialog form input,dialog form select{min-width:0;m
 .side .ic{width:28px;flex:none;text-align:center;font-size:18px}
 .side .lb,.side .when-open,.side.open .when-closed{display:none}
 .side.open .lb{display:block}.side.open .when-open{display:inline}
-@media screen and (max-width:640px){.side.open{position:fixed;right:0;z-index:40;box-shadow:0 0 0 100vmax rgba(35,25,22,.35)}.side.open~main{margin-right:56px}}
+@media screen and (max-width:767px){.side.open{position:fixed;right:0;z-index:40;box-shadow:0 0 0 100vmax rgba(35,25,22,.35)}.side.open~main{margin-right:56px}}
+
+/* على الكمبيوتر: القائمة بشكلها القديم كاملة */
+.side .brand{display:none}
+@media screen and (min-width:768px){
+  .side,.side.open{width:240px;padding:16px;gap:16px}
+  .side .brand{display:flex;align-items:center;gap:12px}
+  .side #drawer,.side .ic{display:none}
+  .side .lb{display:block}
+  .side .nav{min-height:0;padding:8px 12px}
+  .side .to-front{justify-content:center;background:#186965;color:#fff}
+  .side #who{padding:0}
+}
+.part-note{font-size:12px;font-weight:600;color:#8a5a00}
+.up-ok{color:#166534;font-weight:700}
 
 /* كشف الحساب */
 .acc{font-size:15px;line-height:24px}

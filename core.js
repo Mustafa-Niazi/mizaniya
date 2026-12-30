@@ -357,7 +357,7 @@ const who = b => Math.abs(b) < 0.01 ? '0.00' : fmtMoney(Math.abs(b)) + ' ' + (b 
 function statusOf(i) {
   const paid = Number(i.paid) || 0, left = Number(i.remaining) || 0;
   if (left <= 0.009) return '<span class="chip bg-success text-on-success">خالص</span>';
-  if (paid > 0.009) return '<span class="chip bg-warning text-on-warning">اندفع جزء</span>';
+  if (paid > 0.009) return `<span class="chip bg-warning text-on-warning">اندفع جزء</span><div class="part-note">اندفع ${fmtMoney(paid)} من ${fmtMoney(i.amount)} — باقي ${fmtMoney(left)}</div>`;
   return '<span class="chip bg-low">ما اندفعش</span>';
 }
 const box = (label, value, cls = '') => `<div class="acc-box ${cls}"><span>${label}</span><b class="num">${value}</b></div>`;
@@ -415,13 +415,13 @@ export function accountHtml(s, opening, opts = {}) {
   const top = `<div class="acc-top">${showSec(vis, 'done') ? box(period ? 'الشغل اللي خلص في المدة' : 'الشغل اللي خلص', fmtMoney(s.due)) : ''}${period ? box('رصيد قبل المدة', who(opening)) : showSec(vis, 'pending') ? box('الشغل اللي لسه مخلصش', fmtMoney(s.pendingTotal), 'wait') : ''}
     ${showSec(vis, 'payments') ? box('اللي اندفع', fmtMoney(s.paid)) : ''}${box(balanceLabel(s.balance), amountOf(s.balance), 'main')}</div>`;
   const money_ = k => ({ label: k[0], cls: 'num', html: r => fmtMoney(r[k[1]]), sort: r => Number(r[k[1]]) || 0 });
-  const work = date => [{ label: 'العقد', html: r => `<b>${esc(r.opName)}</b>`, sort: r => r.opName }, { label: 'المستخلص', html: r => esc(r.label), sort: r => r.label },
+  const work = date => [{ label: 'العقد', html: r => `<b>${esc(r.opName)}</b>`, sort: r => r.opName }, { label: 'المستخلص', html: r => { const why = opts.front ? r.whyFront : r.why; return esc(r.label) + (why ? `<div class="part-note">سبب تغيير السعر: ${esc(why)}</div>` : ''); }, sort: r => r.label },
     ...(date ? [{ label: 'التاريخ', cls: 'num', html: r => d_(r.date), sort: r => r.date || '' }] : []),
     money_(['المبلغ', 'amount']), money_(['اندفع', 'paid']), money_(['الباقي', 'remaining']), { label: 'الحالة', html: statusOf }];
   const dateCol = { label: 'التاريخ', cls: 'num', html: r => d_(r.date), sort: r => r.date || '' };
   const defs = [];
   defs.push(['done', 'الشغل اللي خلص', fmtMoney(s.due), work(true), s.items]);
-  if (!period) defs.push(['pending', 'الشغل اللي لسه مخلصش', fmtMoney(s.pendingTotal), work(false), pending]);
+  if (!period) defs.push(['pending', 'الشغل اللي لسه مخلصش', fmtMoney(s.pendingTotal), [...work(false), ...(opts.follow && !print ? [{ label: 'إجراء', html: opts.follow }] : [])], pending]);
   if (opts.payments !== false) defs.push(['payments', 'الدفعات', fmtMoney(s.paid), [dateCol, money_(['المبلغ', 'amount']), { label: 'ملاحظة', html: p => esc(p.note || 'دفعة') }, { label: 'راحت في', html: p => esc(p.to || '—') }], s.payments]);
   if (!print) defs.push(['moves', 'حركة الحساب', '', [dateCol, { label: 'البيان', html: r => esc(r.text), sort: r => r.text },
     { label: 'شغل خلص', cls: 'num', html: r => r.due ? fmtMoney(r.due) : '—', sort: r => r.due }, { label: 'اندفع', cls: 'num', html: r => r.paid ? fmtMoney(r.paid) : '—', sort: r => r.paid },
@@ -433,21 +433,33 @@ export function accountHtml(s, opening, opts = {}) {
 }
 /* الكشف المحفوظ بيتحسب من جديد كل مرة، عشان أي دفعة أو شغل يسمع فيه */
 export const liveDoc = i => i?.type === 'statement' ? { ...i, ...globalThis.periodStatement(db, i.scope || 'all', i.from, i.to) } : i;
-export function printStatement(scopeName, s, vis) {
-  printSheet('كشف حساب — ' + scopeName, accountHtml(s, undefined, { print: true, vis }));
+export function printStatement(scopeName, s, vis, front) {
+  printSheet('كشف حساب — ' + scopeName, accountHtml(s, undefined, { print: true, vis, front }));
 }
-export function printInvoice(inv) {
+/* كل بند في الفاتورة اتحاسب عليه ولا لأ */
+export function invoiceAccount(lines) {
+  const s = globalThis.statement(db, 'all'), left = {}, paid = {};
+  s.items.forEach(i => { left[i.id] = i.remaining; paid[i.id] = i.paid; });
+  const rows = lines.map(x => {
+    const amount = Number(x.amount) || 0, got = left[x.id] <= 0.009 ? amount : Math.min(paid[x.id] || 0, amount), rest = Math.max(0, Math.round((amount - got) * 100) / 100);
+    const text = rest <= 0.009 ? 'اتحاسب عليه' : got > 0.009 ? `اندفع ${fmtMoney(got)} — باقي ${fmtMoney(rest)}` : 'لسه ما اتحاسبش';
+    return { got, rest, text };
+  });
+  const sum = k => Math.round(rows.reduce((t, r) => t + r[k], 0) * 100) / 100;
+  return { rows, got: sum('got'), rest: sum('rest') };
+}
+export function printInvoice(inv, front) {
   if (inv.type === 'statement') {
     const st = liveDoc(inv);
     return printSheet(st.no + (st.from || st.to ? ` — من ${st.from ? dmy(st.from) : 'البداية'} إلى ${st.to ? dmy(st.to) : 'النهارده'}` : ''),
-      accountHtml({ items: st.items, payments: st.payments || [], pending: [], due: st.due, paid: st.paid, balance: st.balance }, st.opening || 0, { print: true }) + (st.notes ? `<p>${esc(st.notes)}</p>` : ''));
+      accountHtml({ items: st.items, payments: st.payments || [], pending: [], due: st.due, paid: st.paid, balance: st.balance }, st.opening || 0, { print: true, front }) + (st.notes ? `<p>${esc(st.notes)}</p>` : ''));
   }
   const dates = {};
   globalThis.statement(db, 'all').items.forEach(i => { dates[i.id] = i.date; });
-  const no = String(inv.no).trim();
+  const no = String(inv.no).trim(), acc = invoiceAccount(inv.items);
   printSheet(`${no.startsWith('فاتورة') ? no : 'فاتورة رقم ' + no}\u2003\u2003\u2003بتاريخ ${dmy(inv.date)}`,
-    table(['م', 'العملية', 'البند', 'تاريخ الخلوص', 'المبلغ'], inv.items.map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${d_(i.date || dates[i.id])}</td><td class="num">${fmtMoney(i.amount)}</td></tr>`)) +
-    `<div style="margin-top:12px;font-size:15px;font-weight:700">الإجمالي: ${fmtMoney(inv.total)} ج.م</div>${inv.notes ? `<p style="margin-top:8px">${esc(inv.notes)}</p>` : ''}`);
+    table(['م', 'العملية', 'البند', 'تاريخ الخلوص', 'المبلغ', 'الحساب'], inv.items.map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${d_(i.date || dates[i.id])}</td><td class="num">${fmtMoney(i.amount)}</td><td>${acc.rows[n].text}</td></tr>`)) +
+    `<div style="margin-top:12px;font-size:15px;font-weight:700">الإجمالي: ${fmtMoney(inv.total)} ج.م — اتحاسب منه: ${fmtMoney(acc.got)} — الباقي: ${fmtMoney(acc.rest)}</div>${inv.notes ? `<p style="margin-top:8px">${esc(inv.notes)}</p>` : ''}`);
 }
 export function head(title) {
   return `<div class="flex items-center justify-between gap-2 flex-wrap mb-4"><h1 class="font-head text-xl font-bold">${title}</h1></div>`;

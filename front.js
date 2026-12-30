@@ -1,4 +1,4 @@
-import { init, db, DEMO, $, $$, esc, chip, empty, stat, table, head, driveUrl, ATTACH, printInvoice, printStatement, balanceLabel, accountHtml, liveDoc, section, dataTable, showSec } from './core.js';
+import { init, db, DEMO, $, $$, esc, chip, empty, stat, table, head, driveUrl, ATTACH, printInvoice, printStatement, balanceLabel, accountHtml, liveDoc, section, dataTable, showSec, invoiceAccount } from './core.js';
 
 let scope = 'all';
 const view = $('#view');
@@ -114,7 +114,7 @@ function opCard(op) {
 }
 
 function opView(op) {
-  const list = db.extracts.filter(e => e.opId === op.id).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  const list = db.extracts.filter(e => e.opId === op.id).sort(g().extOrder);
   let insDue = 0, labDue = 0, insPaid = 0, labPaid = 0;
   list.forEach(e => {
     const x = safeEstimates(e, op, db.rates);
@@ -204,23 +204,26 @@ function extView(e, op) {
   <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-3">${stat('قيمة المستخلص', x.excl)}${stat('شامل الضريبة', x.incl)}${moneyCard(e, 'ins', x.ins, 'text-primary')}${moneyCard(e, 'labor', x.labor, 'text-secondary')}</div>
   <div class="grid md:grid-cols-2 gap-3 mb-3">${code('رقم المستخلص في التأمينات', e.insExtractNo || e.insCode)}${code('رقم المستخلص في العمالة', e.laborCode)}${stepsCard('التأمينات الاجتماعية', insStepsList(), e.insSteps)}${stepsCard('العمالة غير المنتظمة', labStepsList(), e.laborSteps)}</div>
   <div class="card mb-3 text-base">شهادات الجهاز: ${e.cert?.done ? `✅ اتقدمت <span class="num">${esc(fmtDMY(e.cert.date))}</span> ${e.cert.note ? `<span class="text-xs text-primary bg-mid/60 px-2 py-0.5 rounded mr-1">ملاحظة: ${esc(e.cert.note)}</span>` : ''}` : 'لسه'}</div>
-  ${attachmentsDetails(e)}`;
+  <details class="sec"><summary><span>📎 عرض المرفقات</span><span class="num">${(e.attachments || []).length + (op.docFiles || []).length}</span></summary><div class="sec-body">${attachmentsDetails(e)}${opDocsCard(op)}</div></details>`;
 }
 
 function accView() {
   if (scope !== 'all' && !db.ops.some(o => o.id === scope)) scope = 'all';
   const s = safeStatement(db, scope);
-  const shown = db.invoices.filter(i => i.visible && (scope === 'all' || (i.type === 'statement' ? i.scope === scope : i.items.some(x => x.opId === scope))));
+  /* كشف «الكل» يظهر كمان جوه كل عقد، بس بالجزء اللي يخصه */
+  const shown = db.invoices.filter(i => i.visible && (scope === 'all' || (i.type === 'statement' ? (!i.scope || i.scope === 'all' || i.scope === scope) : i.items.some(x => x.opId === scope))))
+    .map(i => i.type === 'statement' && scope !== 'all' ? { ...i, scope } : i);
   const vis = db.front;
   const docSec = (key, title, list, field) => showSec(vis, key) ? section(key, title, list.length, dataTable(key, [
     { label: 'الاسم', html: i => esc(i.no), sort: i => String(i.no) }, { label: 'التاريخ', cls: 'num', html: i => esc(fmtDMY(i.date)), sort: i => i.date || '' },
     { label: field === 'balance' ? 'الرصيد' : 'المبلغ', cls: 'num', html: i => field === 'balance' ? balanceLabel(i.balance) + ': ' + safeMoney(Math.abs(i.balance)) : safeMoney(i.total), sort: i => Number(i[field]) || 0 },
+    ...(field === 'total' ? [{ label: 'الحساب', html: i => { const a = invoiceAccount(i.items); return a.rest <= 0.009 ? 'اتحاسبت كلها' : `اتحاسب ${safeMoney(a.got)} — باقي ${safeMoney(a.rest)}`; } }] : []),
     { label: 'طباعة', html: i => `<button class="btn btn-o" data-print="${esc(i.id)}">🖨 طباعة</button>` }], list)) : '';
   const extra = docSec('invoices', 'الفواتير', shown.filter(i => i.type !== 'statement'), 'total') + docSec('statements', 'كشوف الحساب', shown.filter(i => i.type === 'statement').map(liveDoc), 'balance');
   const free = scope === 'all' ? 0 : safeStatement(db, 'all').unallocated;
   const freeNote = free > 0.009 && s.balance > 0 ? `<div class="bg-info text-on-info rounded p-2 mb-3">فيه رصيد ${safeMoney(free)} لسه ما اتوزعش على العمليات. لو اتحسب على دي الباقي يبقا ${safeMoney(Math.max(0, Math.round((s.balance - free) * 100) / 100))}.</div>` : '';
   return head('كشف الحساب والفواتير') + `<div class="flex gap-2 mb-3 flex-wrap"><select id="scope" class="ctl !pl-8"><option value="all">كل العمليات</option>${db.ops.map(o => `<option value="${esc(o.id)}" ${o.id === scope ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select><button class="btn" data-print="statement">🖨 طباعة الكشف</button></div>
-  ${freeNote}${accountHtml(s, undefined, { vis, extra })}`;
+  ${freeNote}${accountHtml(s, undefined, { vis, extra, front: true })}`;
 }
 
 function render() {
@@ -262,10 +265,10 @@ view.addEventListener('click', ev => {
   if (!p) return;
   if (p.dataset.print === 'statement') {
     const opName = scope === 'all' ? 'كل العمليات' : (db.ops.find(o => o.id === scope)?.name || 'كشف حساب');
-    printStatement(opName, safeStatement(db, scope), db.front);
+    printStatement(opName, safeStatement(db, scope), db.front, true);
   } else {
     const inv = db.invoices.find(i => i.id === p.dataset.print);
-    if (inv) printInvoice(inv);
+    if (inv) printInvoice(inv.type === 'statement' && scope !== 'all' ? { ...inv, scope } : inv, true);
   }
 });
 
