@@ -42,17 +42,18 @@ function previewUrl(a) {
 }
 
 /* ---------- مرفقات المستخلص (3 details فقط + بدون دوران/تكبير + ارتفاع 480px) ---------- */
-function attachmentsDetails(e) {
-  const list = Array.isArray(e.attachments) ? e.attachments : [];
-  const extTitle = safeExtLabel(e);
+function attachmentsDetails(e, op) {
+  const list = Array.isArray(e?.attachments) ? e.attachments : [];
+  const extTitle = e ? safeExtLabel(e) : '';
   const mainKinds = [
     ['extract', `المستخلص — ${extTitle}`, ['extract']],
     ['insurance', `مخالصة التأمينات — ${extTitle}`, ['insurance', 'ins']],
     ['labor', `مخالصة العمالة — ${extTitle}`, ['labor']],
   ];
 
-  const sections = mainKinds.map(([kind, headingLabel, aliases]) => {
-    const items = list.filter(a => a && aliases.includes(a.kind) && safeUrl(a));
+  if (op) mainKinds.push(['doc', `مستندات العقد — ${op.name}`, ['doc'], (op.docFiles || []).map(a => ({ ...a, kind: 'doc' }))]);
+  const sections = mainKinds.filter(([kind]) => e || kind === 'doc').map(([kind, headingLabel, aliases, source]) => {
+    const items = (source || list).filter(a => a && aliases.includes(a.kind) && safeUrl(a));
 
     if (!items.length) {
       return `
@@ -66,7 +67,7 @@ function attachmentsDetails(e) {
     const tabs = items.map((a, i) => {
       const rawUrl = safeUrl(a);
       const prevUrl = previewUrl(a);
-      return `<button type="button" class="btn btn-o !py-1.5 !px-3 text-sm ${i === 0 ? '!border-primary !bg-mid' : ''}" data-att-pick="${i}" data-src="${esc(prevUrl)}" data-raw="${esc(rawUrl)}" data-name="${esc(a.name || headingLabel)}">ملف ${i + 1}</button>`;
+      return `<button type="button" class="btn btn-o !py-1.5 !px-3 text-sm ${i === 0 ? '!border-primary !bg-mid' : ''}" data-att-pick="${i}" data-src="${esc(prevUrl)}" data-raw="${esc(rawUrl)}" data-name="${esc(a.name || headingLabel)}">${esc(a.title || (kind === 'doc' ? 'عقد' : 'ملف ' + (i + 1)))}</button>`;
     }).join('');
 
     const first = items[0];
@@ -74,7 +75,7 @@ function attachmentsDetails(e) {
     const firstPrev = previewUrl(first);
 
     return `
-      <details class="border border-line rounded-lg p-4 mb-3" ${kind === 'extract' ? 'open' : ''}>
+      <details class="border border-line rounded-lg p-4 mb-3" ${kind === 'extract' || kind === 'doc' ? 'open' : ''}>
         <summary class="cursor-pointer font-semibold text-base">${esc(headingLabel)}</summary>
         <div class="att-viewer mt-3 border border-line rounded-lg bg-low overflow-hidden">
           <div class="flex items-center justify-between gap-2 flex-wrap px-3 py-2.5 border-b border-line bg-surface">
@@ -92,16 +93,7 @@ function attachmentsDetails(e) {
   return `<div class="mt-3 text-base">${sections}</div>`;
 }
 
-function opDocsCard(op) {
-  const docs = (Array.isArray(op.docFiles) ? op.docFiles : []).filter(d => d && safeUrl(d));
-  if (!docs.length) return '';
-  return `<div class="card mb-3">
-    <b>مستندات الملف</b>
-    <div class="flex flex-wrap gap-2 mt-2">
-      ${docs.map(d => `<a class="btn btn-o" target="_blank" rel="noopener noreferrer" href="${esc(safeUrl(d))}">📄 ${esc(d.title || d.name || 'مستند')}</a>`).join('')}
-    </div>
-  </div>`;
-}
+const attSection = (count, body) => `<details class="sec"><summary><span>📎 عرض المرفقات</span><span class="num">${count}</span></summary><div class="sec-body">${body}</div></details>`;
 
 /* ---------- الشاشات ---------- */
 function opCard(op) {
@@ -155,7 +147,7 @@ function opView(op) {
       ${fileNote ? `<div class="mt-3 bg-mid/60 text-primary px-3 py-2 rounded text-base"><b>ملاحظات فتح الملف:</b> ${esc(fileNote)}</div>` : ''}
     </div>
   </div>
-  ${opDocsCard(op)}
+  ${(op.docFiles || []).length ? attSection(op.docFiles.length, attachmentsDetails(null, op)) : ''}
   <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-3">
     ${op.showUnpaidInFront ? stat('تأمينات لسه ما اتدفعتش (تقديري)', insDue) + stat('عمالة لسه ما اتدفعتش (تقديري)', labDue) : ''}
     ${op.showPaidInFront ? stat('تأمينات اندفعت', insPaid, 'text-secondary') + stat('عمالة اندفعت', labPaid, 'text-secondary') : ''}</div>
@@ -200,11 +192,11 @@ function extView(e, op) {
   <div class="card mb-3 text-base">${chip(safeExtractStatus(e))} أضافه: <b>${esc(e.createdByName || '—')}</b> <span class="num text-muted">${esc(fmtDMY((e.createdAt || '').slice(0, 10)))}</span>
     <div class="text-muted">الفترة: ${esc(fmtDMY(e.startDate))} ← ${esc(fmtDMY(e.endDate))} | تاريخ العلم: ${esc(fmtDMY(e.knownDate))}</div>
     ${e.notes ? `<div class="mt-2 inline-block bg-mid/60 text-primary px-2.5 py-1 rounded text-sm">ملاحظة: ${esc(e.notes)}</div>` : ''}
-    ${e.feeChange && e.feeReasonFront && e.feeReason ? `<div class="mt-2 bg-info text-on-info px-2.5 py-1 rounded text-sm">سبب تغيير السعر: ${esc(e.feeReason)}</div>` : ''}</div>
+    ${e.feeChange && e.feeReasonFront ? `<div class="mt-2 bg-info text-on-info px-2.5 py-1 rounded text-sm">${esc(g().feeDiff(e, op))}${e.feeReason ? `<br>السبب: ${esc(e.feeReason)}` : ''}</div>` : ''}</div>
   <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-3">${stat('قيمة المستخلص', x.excl)}${stat('شامل الضريبة', x.incl)}${moneyCard(e, 'ins', x.ins, 'text-primary')}${moneyCard(e, 'labor', x.labor, 'text-secondary')}</div>
   <div class="grid md:grid-cols-2 gap-3 mb-3">${code('رقم المستخلص في التأمينات', e.insExtractNo || e.insCode)}${code('رقم المستخلص في العمالة', e.laborCode)}${stepsCard('التأمينات الاجتماعية', insStepsList(), e.insSteps)}${stepsCard('العمالة غير المنتظمة', labStepsList(), e.laborSteps)}</div>
   <div class="card mb-3 text-base">شهادات الجهاز: ${e.cert?.done ? `✅ اتقدمت <span class="num">${esc(fmtDMY(e.cert.date))}</span> ${e.cert.note ? `<span class="text-xs text-primary bg-mid/60 px-2 py-0.5 rounded mr-1">ملاحظة: ${esc(e.cert.note)}</span>` : ''}` : 'لسه'}</div>
-  <details class="sec"><summary><span>📎 عرض المرفقات</span><span class="num">${(e.attachments || []).length + (op.docFiles || []).length}</span></summary><div class="sec-body">${attachmentsDetails(e)}${opDocsCard(op)}</div></details>`;
+  ${attSection((e.attachments || []).length + (op.docFiles || []).length, attachmentsDetails(e, op))}`;
 }
 
 function accView() {

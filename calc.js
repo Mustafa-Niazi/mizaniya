@@ -61,9 +61,11 @@ function feeParts(e, op) {
   var ins = choice === 'separate' ? num(e.feeIns) : num(op && op.priceIns), lab = choice === 'separate' ? num(e.feeLab) : num(op && op.priceLabor);
   var insOn = on(e.myIns), labOn = on(e.myLab);
   /* الزيادة في العقد المنفصل بتتضاف على التأمينات، ولو مش محسوبة فعلى العمالة */
-  if (extra && mode === 'separate') { if (insOn) ins += extra; else lab += extra; }
+  if (mode === 'separate' && extra > 0) { if (insOn) ins += extra; else lab += extra; }
+  if (mode === 'separate' && extra < 0) { /* التخفيض من التأمينات الأول، والباقي من العمالة */
+    var cut = insOn ? Math.min(ins, -extra) : 0; ins -= cut; lab = Math.max(0, lab + extra + cut); }
   return { mode: mode, choice: choice, extra: extra, ins: { on: insOn, amount: ins }, lab: { on: labOn, amount: lab },
-    both: { on: on(e.myBoth) || !!(e.myIns || e.myLab), amount: num(op && op.priceCombined) + extra } };
+    both: { on: on(e.myBoth) || !!(e.myIns || e.myLab), amount: Math.max(0, num(op && op.priceCombined) + extra) } };
 }
 function extractFee(e, op) {
   var out = { full: 0, ready: 0, readyKind: '', pendingKind: '' };
@@ -81,6 +83,16 @@ function extractFee(e, op) {
   out.full = r2Calc(out.full); out.ready = r2Calc(out.ready);
   out.readyKind = ready.join(' + '); out.pendingKind = pending.join(' + ');
   return out;
+}
+/* فرق السعر عن العقد: سعر العقد، والسعر الحالي */
+function diffText(old, now) {
+  var d = r2Calc(now - old);
+  return 'سعر العقد ' + money(old) + ' ← السعر الحالي ' + money(now) + (Math.abs(d) < 0.01 ? '' : d > 0 ? ' (زيادة ' + money(d) + ')' : ' (تخفيض ' + money(-d) + ')');
+}
+function feeDiff(e, op) {
+  if (!feeChoiceOf(e)) return '';
+  var plain = {}; for (var k in e) plain[k] = e[k]; plain.feeChange = '';
+  return diffText(extractFee(plain, op).full, extractFee(e, op).full);
 }
 /* تاريخ خلوص المستخلص (لكشف الحساب بمدة) */
 function doneDate(e) {
@@ -159,8 +171,9 @@ function paymentTo(db, p, only) {
     if (!names[a.itemId]) return;
     used += num(a.amount);
     var left = r2Calc(full[a.itemId] - num(before[a.itemId]) - num(a.amount));
-    var note = left > 0.009 ? ' من ' + money(full[a.itemId]) + ' (جزء — باقي ' + money(left) + ')'
-      : num(before[a.itemId]) > 0.009 ? ' (باقي الـ ' + money(full[a.itemId]) + ' — كده خلص)' : ' (كامل)';
+    var had = num(before[a.itemId]), note;
+    if (had > 0.009) note = ' من الباقي ' + money(full[a.itemId] - had) + (left > 0.009 ? ' — فاضل ' + money(left) : ' — كده خلص') + ' (أصل المبلغ ' + money(full[a.itemId]) + ')';
+    else note = left > 0.009 ? ' من ' + money(full[a.itemId]) + ' (جزء — باقي ' + money(left) + ')' : ' (كامل)';
     before[a.itemId] = num(before[a.itemId]) + num(a.amount);
     if (!only || only[a.itemId]) out.push(names[a.itemId] + ': ' + money(a.amount) + note);
   });
@@ -194,7 +207,8 @@ function statement(db, opId, defer) {
   });
   var items = [], pending = [], inScope = {};
   function push(id, op, name, ready, readyKind, waiting, waitingKind, date, e) {
-    var why = e && feeChoiceOf(e) ? String(e.feeReason || '') : '', whyFront = why && e.feeReasonFront ? why : '';
+    var why = '', whyFront = '';
+    if (e && feeChoiceOf(e)) { why = [feeDiff(e, op), e.feeReason ? 'السبب: ' + e.feeReason : ''].filter(Boolean).join(' — '); if (e.feeReasonFront) whyFront = why; }
     inScope[id] = true;
     var paid = paidBy[id] || 0, cut = Math.min(ready, deferred[id] || 0);
     ready = r2Calc(ready - cut); waiting = r2Calc(waiting + cut);

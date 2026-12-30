@@ -276,7 +276,7 @@ export async function upload(file, dest = {}) {
   const res = await fetch(C.uploadUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify({ idToken: await auth.currentUser.getIdToken(), name: file.name, mime: file.type, folder: dest.folder, base: dest.base, base64 })
+    body: JSON.stringify({ idToken: await auth.currentUser.getIdToken(), name: file.name, mime: file.type, folder: dest.folder, base: dest.base, key: dest.key, base64 })
   });
   const out = await res.json();
   if (!out.url) throw new Error(out.error || 'فشل رفع الملف');
@@ -291,7 +291,7 @@ async function script(body) {
 /* هل Apps Script المنشور هو النسخة الجديدة؟ */
 export async function scriptIsNew() {
   if (DEMO || !C.uploadUrl) return true;
-  try { return (await script({ action: 'ping' })).v >= 4; } catch { return false; }
+  try { return (await script({ action: 'ping' })).v >= 5; } catch { return false; }
 }
 const fileId = url => String(url || '').match(/[-\w]{25,}/)?.[0];
 /* مسح من الدرايف (بيروح سلة المهملات) */
@@ -310,16 +310,16 @@ export async function renameFile(url, base) {
 }
 
 /* ينقل الملف لفولدره بالاسم المطلوب */
-export async function placeFile(url, folder, base) {
+export async function placeFile(url, folder, base, key) {
   const id = fileId(url);
   if (DEMO || !C.uploadUrl || !id) return null;
-  try { const out = await script({ action: 'place', id, folder, base }); if (out.ok) return out.name; } catch {}
+  try { const out = await script({ action: 'place', id, folder, base, key }); if (out.ok) return out.name; } catch {}
   toast('الملف اترفع بس ما اتسماش أو ما اتنقلش في الدرايف.');
   return null;
 }
-export async function folderAction(action, name, to) {
+export async function folderAction(action, name, to, key) {
   if (DEMO || !C.uploadUrl) return;
-  try { if ((await script({ action, name, to })).ok) return; } catch {}
+  try { if ((await script({ action, name, to, key })).ok) return; } catch {}
   toast('فولدر الدرايف ما اتحدثش.');
 }
 
@@ -415,7 +415,7 @@ export function accountHtml(s, opening, opts = {}) {
   const top = `<div class="acc-top">${showSec(vis, 'done') ? box(period ? 'الشغل اللي خلص في المدة' : 'الشغل اللي خلص', fmtMoney(s.due)) : ''}${period ? box('رصيد قبل المدة', who(opening)) : showSec(vis, 'pending') ? box('الشغل اللي لسه مخلصش', fmtMoney(s.pendingTotal), 'wait') : ''}
     ${showSec(vis, 'payments') ? box('اللي اندفع', fmtMoney(s.paid)) : ''}${box(balanceLabel(s.balance), amountOf(s.balance), 'main')}</div>`;
   const money_ = k => ({ label: k[0], cls: 'num', html: r => fmtMoney(r[k[1]]), sort: r => Number(r[k[1]]) || 0 });
-  const work = date => [{ label: 'العقد', html: r => `<b>${esc(r.opName)}</b>`, sort: r => r.opName }, { label: 'المستخلص', html: r => { const why = opts.front ? r.whyFront : r.why; return esc(r.label) + (why ? `<div class="part-note">سبب تغيير السعر: ${esc(why)}</div>` : ''); }, sort: r => r.label },
+  const work = date => [{ label: 'العقد', html: r => `<b>${esc(r.opName)}</b>`, sort: r => r.opName }, { label: 'المستخلص', html: r => { const why = opts.front ? r.whyFront : r.why; return esc(r.label) + (why ? `<div class="part-note">${esc(why)}</div>` : ''); }, sort: r => r.label },
     ...(date ? [{ label: 'التاريخ', cls: 'num', html: r => d_(r.date), sort: r => r.date || '' }] : []),
     money_(['المبلغ', 'amount']), money_(['اندفع', 'paid']), money_(['الباقي', 'remaining']), { label: 'الحالة', html: statusOf }];
   const dateCol = { label: 'التاريخ', cls: 'num', html: r => d_(r.date), sort: r => r.date || '' };
@@ -440,10 +440,12 @@ export function printStatement(scopeName, s, vis, front) {
 export function invoiceAccount(lines) {
   const s = globalThis.statement(db, 'all'), left = {}, paid = {};
   s.items.forEach(i => { left[i.id] = i.remaining; paid[i.id] = i.paid; });
+  const info = {};
+  [...s.pending, ...s.items].forEach(i => { info[i.id] = i; });
   const rows = lines.map(x => {
     const amount = Number(x.amount) || 0, got = left[x.id] <= 0.009 ? amount : Math.min(paid[x.id] || 0, amount), rest = Math.max(0, Math.round((amount - got) * 100) / 100);
     const text = rest <= 0.009 ? 'اتحاسب عليه' : got > 0.009 ? `اندفع ${fmtMoney(got)} — باقي ${fmtMoney(rest)}` : 'لسه ما اتحاسبش';
-    return { got, rest, text };
+    return { got, rest, text, why: info[x.id]?.why || '', whyFront: info[x.id]?.whyFront || '' };
   });
   const sum = k => Math.round(rows.reduce((t, r) => t + r[k], 0) * 100) / 100;
   return { rows, got: sum('got'), rest: sum('rest') };
@@ -458,7 +460,7 @@ export function printInvoice(inv, front) {
   globalThis.statement(db, 'all').items.forEach(i => { dates[i.id] = i.date; });
   const no = String(inv.no).trim(), acc = invoiceAccount(inv.items);
   printSheet(`${no.startsWith('فاتورة') ? no : 'فاتورة رقم ' + no}\u2003\u2003\u2003بتاريخ ${dmy(inv.date)}`,
-    table(['م', 'العملية', 'البند', 'تاريخ الخلوص', 'المبلغ', 'الحساب'], inv.items.map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.opName)}</td><td>${esc(i.label)}</td><td class="num">${d_(i.date || dates[i.id])}</td><td class="num">${fmtMoney(i.amount)}</td><td>${acc.rows[n].text}</td></tr>`)) +
+    table(['م', 'العملية', 'البند', 'تاريخ الخلوص', 'المبلغ', 'الحساب'], inv.items.map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.opName)}</td><td>${esc(i.label)}${acc.rows[n].whyFront ? `<div class="part-note">${esc(acc.rows[n].whyFront)}</div>` : ''}</td><td class="num">${d_(i.date || dates[i.id])}</td><td class="num">${fmtMoney(i.amount)}</td><td>${acc.rows[n].text}</td></tr>`)) +
     `<div style="margin-top:12px;font-size:15px;font-weight:700">الإجمالي: ${fmtMoney(inv.total)} ج.م — اتحاسب منه: ${fmtMoney(acc.got)} — الباقي: ${fmtMoney(acc.rest)}</div>${inv.notes ? `<p style="margin-top:8px">${esc(inv.notes)}</p>` : ''}`);
 }
 export function head(title) {
