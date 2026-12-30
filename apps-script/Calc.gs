@@ -51,18 +51,19 @@ function extractStatus(e) {
   for (var i = 4; i >= 0; i--) if (stepDone(e.insSteps, i)) return { text: INS_STEPS[i], tone: i ? 'warning' : 'info' };
   return { text: 'اتضاف — لسه', tone: 'info' };
 }
-/* أتعابك على المستخلص: يا مبلغ واحد (تأمينات + عمالة) يا كل واحد لوحده */
+/* أتعابك على المستخلص: '' = زي العقد (بيمشي مع سعر العقد حتى لو اتغير)، 'separate' = منفصلين بسعر خاص، 'extra' = زيادة على العقد */
+function feeChoiceOf(e) { return e && (e.feeChange === 'separate' || e.feeChange === 'extra') ? e.feeChange : ''; }
 function feeParts(e, op) {
-  var opCombined = !!op && op.pricingMode === 'combined';
-  var legacy = e.myIns === undefined && e.myLab === undefined && e.myBoth === undefined;
-  var mode = e.feeMode || (legacy && opCombined ? 'combined' : (e.myIns === undefined && opCombined ? 'combined' : 'separate'));
-  var defIns = opCombined ? num(op.priceCombined) : num(op && op.priceIns), defLab = opCombined ? 0 : num(op && op.priceLabor);
-  return {
-    mode: mode,
-    both: { on: e.myBoth === undefined ? !e.noFee : !!e.myBoth, amount: e.feeBoth === undefined ? (opCombined ? num(op.priceCombined) : defIns + defLab) : num(e.feeBoth) },
-    ins: { on: legacy ? !e.noFee : !!e.myIns, amount: e.feeIns === undefined ? defIns : num(e.feeIns) },
-    lab: { on: legacy ? !e.noFee : !!e.myLab, amount: e.feeLab === undefined ? defLab : num(e.feeLab) }
-  };
+  var choice = feeChoiceOf(e), combined = !!op && op.pricingMode === 'combined';
+  var on = function (v) { return v === undefined ? !e.noFee : !!v; };
+  var mode = choice === 'separate' ? 'separate' : combined ? 'combined' : 'separate';
+  var extra = choice === 'extra' ? num(e.feeExtra) : 0;
+  var ins = choice === 'separate' ? num(e.feeIns) : num(op && op.priceIns), lab = choice === 'separate' ? num(e.feeLab) : num(op && op.priceLabor);
+  var insOn = on(e.myIns), labOn = on(e.myLab);
+  /* الزيادة في العقد المنفصل بتتضاف على التأمينات، ولو مش محسوبة فعلى العمالة */
+  if (extra && mode === 'separate') { if (insOn) ins += extra; else lab += extra; }
+  return { mode: mode, choice: choice, extra: extra, ins: { on: insOn, amount: ins }, lab: { on: labOn, amount: lab },
+    both: { on: on(e.myBoth) || !!(e.myIns || e.myLab), amount: num(op && op.priceCombined) + extra } };
 }
 function extractFee(e, op) {
   var out = { full: 0, ready: 0, readyKind: '', pendingKind: '' };
@@ -146,11 +147,22 @@ function paymentTo(db, p, only) {
   var names = {};
   (db.ops || []).forEach(function (o) { names['file:' + o.id] = o.name + ' — فتح الملف'; });
   (db.extracts || []).forEach(function (e) { var o = (db.ops || []).filter(function (x) { return x.id === e.opId; })[0]; names[e.id] = (o ? o.name : '') + ' — ' + extLabel(e); });
+  var full = {};
+  (db.ops || []).forEach(function (o) { full['file:' + o.id] = fileFee(o); });
+  (db.extracts || []).forEach(function (e) { var o = (db.ops || []).filter(function (x) { return x.id === e.opId; })[0]; full[e.id] = extractFee(e, o).full; });
+  /* اللي اندفع على البند قبل الدفعة دي */
+  var order = (db.payments || []).slice().sort(function (a, b) { return String(a.date).localeCompare(String(b.date)) || String(a.id).localeCompare(String(b.id)); });
+  var before = {};
+  for (var i = 0; i < order.length && order[i].id !== p.id; i++) (order[i].allocations || []).forEach(function (a) { before[a.itemId] = num(before[a.itemId]) + num(a.amount); });
   var out = [], used = 0;
   (p.allocations || []).forEach(function (a) {
     if (!names[a.itemId]) return;
     used += num(a.amount);
-    if (!only || only[a.itemId]) out.push(names[a.itemId] + ': ' + money(a.amount));
+    var left = r2Calc(full[a.itemId] - num(before[a.itemId]) - num(a.amount));
+    var note = left > 0.009 ? ' من ' + money(full[a.itemId]) + ' (جزء — باقي ' + money(left) + ')'
+      : num(before[a.itemId]) > 0.009 ? ' (باقي الـ ' + money(full[a.itemId]) + ' — كده خلص)' : ' (كامل)';
+    before[a.itemId] = num(before[a.itemId]) + num(a.amount);
+    if (!only || only[a.itemId]) out.push(names[a.itemId] + ': ' + money(a.amount) + note);
   });
   var free = r2Calc(num(p.amount) - used);
   if (free > 0.009) out.push('لسه ما اتوزعش: ' + money(free));
@@ -181,14 +193,15 @@ function statement(db, opId, defer) {
     (p.allocations || []).forEach(function (a) { if (a && num(a.amount) > 0) (partsBy[a.itemId] = partsBy[a.itemId] || []).push({ date: p.date, amount: r2Calc(a.amount) }); });
   });
   var items = [], pending = [], inScope = {};
-  function push(id, op, name, ready, readyKind, waiting, waitingKind, date) {
+  function push(id, op, name, ready, readyKind, waiting, waitingKind, date, e) {
+    var why = e && feeChoiceOf(e) ? String(e.feeReason || '') : '', whyFront = why && e.feeReasonFront ? why : '';
     inScope[id] = true;
     var paid = paidBy[id] || 0, cut = Math.min(ready, deferred[id] || 0);
     ready = r2Calc(ready - cut); waiting = r2Calc(waiting + cut);
-    if (ready > 0) items.push({ id: id, opId: op.id, opName: op.name, label: name + (readyKind ? ' — أتعاب ' + readyKind : ''), amount: ready, date: date, parts: partsBy[id] || [],
+    if (ready > 0) items.push({ id: id, opId: op.id, opName: op.name, label: name + (readyKind ? ' — أتعاب ' + readyKind : ''), amount: ready, date: date, why: why, whyFront: whyFront, parts: partsBy[id] || [],
       paid: r2Calc(Math.min(paid, ready)), bulkPaid: r2Calc(Math.min(bulkBy[id] || 0, ready)), remaining: r2Calc(Math.max(0, ready - paid)) });
     var advance = r2Calc(Math.max(0, paid - ready));
-    if (waiting > 0) pending.push({ id: id, opId: op.id, opName: op.name, label: name + (waitingKind || readyKind ? ' — أتعاب ' + (waitingKind || readyKind) : ''), amount: waiting, parts: ready > 0 ? [] : partsBy[id] || [],
+    if (waiting > 0) pending.push({ id: id, opId: op.id, opName: op.name, label: name + (waitingKind || readyKind ? ' — أتعاب ' + (waitingKind || readyKind) : ''), amount: waiting, why: why, whyFront: whyFront, parts: ready > 0 ? [] : partsBy[id] || [],
       paid: r2Calc(Math.min(advance, waiting)), remaining: r2Calc(Math.max(0, waiting - advance)) });
   }
   ops.forEach(function (op) {
@@ -198,7 +211,7 @@ function statement(db, opId, defer) {
     if (f > 0) push('file:' + op.id, op, 'رسوم فتح الملف', opened ? r2Calc(f) : 0, '', opened ? 0 : r2Calc(f), '', openedOn || '');
     allExtracts.filter(function (e) { return e && e.opId === op.id; }).sort(extOrder).forEach(function (e) {
       var fee = extractFee(e, op);
-      push(e.id, op, extLabel(e), fee.ready, fee.readyKind, r2Calc(fee.full - fee.ready), fee.pendingKind, doneDate(e));
+      push(e.id, op, extLabel(e), fee.ready, fee.readyKind, r2Calc(fee.full - fee.ready), fee.pendingKind, doneDate(e), e);
     });
   });
 
@@ -240,7 +253,7 @@ function periodStatement(db, opId, from, to) {
   var payments = s.payments.filter(function (p) { return inside(p.date || ''); }).sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); });
   var opening = r2Calc(total(s.items.filter(function (i) { return before(i.date || ''); })) - total(s.payments.filter(function (p) { return before(p.date || ''); })));
   return {
-    items: items.map(function (i) { return { id: i.id, opId: i.opId, opName: i.opName, label: i.label, amount: i.amount, date: i.date || '', paid: i.paid, remaining: i.remaining, parts: i.parts }; }),
+    items: items.map(function (i) { return { id: i.id, opId: i.opId, opName: i.opName, label: i.label, amount: i.amount, date: i.date || '', paid: i.paid, remaining: i.remaining, parts: i.parts, why: i.why, whyFront: i.whyFront }; }),
     payments: payments.map(function (p) { return { date: p.date || '', note: p.note || '', amount: num(p.amount), to: p.to || '' }; }),
     opening: opening, due: total(items), paid: total(payments), balance: r2Calc(opening + total(items) - total(payments))
   };
