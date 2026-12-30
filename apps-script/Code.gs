@@ -117,7 +117,7 @@ function doPost(e) {
     var user = whoIs(body.idToken);
     if (!user) return json({ error: 'سجل دخول تاني' });
     if (body.action === 'setPassword') return setPassword(user, body);
-    if (body.action === 'ping') return json({ ok: true, v: 4 });
+    if (body.action === 'ping') return json({ ok: true, v: 5 });
     if (body.action === 'trash' || body.action === 'rename' || body.action === 'place') return manageFile(user, body);
     if (body.action === 'trashFolder' || body.action === 'renameFolder') return manageFolder(user, body);
     if (String(user.email).toLowerCase() !== OWNER_EMAIL.toLowerCase()) {
@@ -129,7 +129,7 @@ function doPost(e) {
     var lock = LockService.getScriptLock(); lock.waitLock(30000);
     var file;
     try {
-      var folder = folderFor(body.folder || []);
+      var folder = folderFor(body.folder || [], body.key);
       var ext = body.mime === 'application/pdf' ? '.pdf' : body.mime === 'image/png' ? '.png' : body.mime === 'image/webp' ? '.webp' : '.jpg';
       var name = freeName(folder, clean(body.base || String(body.name).replace(/\.[^.]+$/, '')), ext);
       file = folder.createFile(Utilities.newBlob(Utilities.base64Decode(body.base64), body.mime, name));
@@ -165,12 +165,29 @@ function setPassword(user, body) {
 function clean(s) { return String(s).replace(/[\/\\]/g, '-').trim().slice(0, 100) || 'ملف'; }
 function child(parent, name) {
   var it = parent.getFoldersByName(name);
-  return it.hasNext() ? it.next() : parent.createFolder(name);
+  while (it.hasNext()) { var f = it.next(); if (!f.isTrashed()) return f; }
+  return parent.createFolder(name);
 }
-function folderFor(parts) {
+/* فولدر العقد متعلّم برقم العقد (في الوصف)، فلو اسمه اتغير يتسمى من جديد بدل ما يتعمل واحد تاني */
+function opFolders(root, name, key) {
+  var out = [], all = root.getFolders();
+  while (all.hasNext()) {
+    var f = all.next(), d = f.getDescription();
+    if (f.isTrashed()) continue;
+    if (key && d === key) out.unshift(f);
+    else if (name && f.getName() === name && (!key || !d)) out.push(f);
+  }
+  return out;
+}
+function folderFor(parts, key) {
   var folder = child(DriveApp.getRootFolder(), 'الميزانية');
-  parts.forEach(function (p) { if (p) folder = child(folder, clean(p)); });
-  return folder;
+  parts = parts.filter(function (p) { return p; }).map(clean);
+  if (!parts.length) return folder;
+  var op = opFolders(folder, parts[0], key)[0] || folder.createFolder(parts[0]);
+  if (key && !op.getDescription()) op.setDescription(key);
+  if (op.getName() !== parts[0]) op.setName(parts[0]);
+  parts.slice(1).forEach(function (p) { op = child(op, p); });
+  return op;
 }
 /* شهادة تأمينات، وبعدها شهادة تأمينات 2 و3 */
 function freeName(folder, base, ext) {
@@ -211,7 +228,7 @@ function manageFile(user, body) {
 function placeFile(file, body) {
   var lock = LockService.getScriptLock(); lock.waitLock(30000);
   try {
-    var folder = folderFor(body.folder || []), parents = file.getParents();
+    var folder = folderFor(body.folder || [], body.key), parents = file.getParents();
     var here = parents.hasNext() && parents.next().getId() === folder.getId();
     var ext = (file.getName().match(/\.[^.]+$/) || [''])[0], base = clean(body.base);
     var named = file.getName().replace(/( \(\d+\))?\.[^.]+$/, '') === base;
@@ -226,24 +243,22 @@ function manageFolder(user, body) {
     var doc = api('users/' + user.localId), u = doc && fields(doc.fields);
     if (body.action === 'trashFolder' || !u || u.disabled || !u.perms.edit) return json({ error: 'مالكش صلاحية' });
   }
-  if (!body.name) return json({ error: 'اسم العقد فاضي' });
-  var root = child(DriveApp.getRootFolder(), 'الميزانية'), it = root.getFoldersByName(clean(body.name));
-  while (it.hasNext()) {
-    var folder = it.next();
-    if (body.action === 'trashFolder') folder.setTrashed(true);
-    else if (body.to) folder.setName(clean(body.to));
-  }
+  if (!body.name && !body.key) return json({ error: 'اسم العقد فاضي' });
+  var root = child(DriveApp.getRootFolder(), 'الميزانية');
+  var found = opFolders(root, body.name ? clean(body.name) : '', body.key);
+  if (body.action === 'trashFolder') found.forEach(function (f) { f.setTrashed(true); });
+  else if (body.to && found[0]) { found[0].setName(clean(body.to)); if (body.key) found[0].setDescription(body.key); }
   return json({ ok: true });
 }
 
 /* شغلها مرة واحدة: بتنقل المرفقات القديمة للفولدرات الجديدة (اللينكات بتفضل شغالة) */
 function organizeFiles() {
   var ops = {};
-  function move(att, parts, base) {
+  function move(att, parts, base, key) {
     var id = String(att.url || '').match(/[-\w]{25,}/);
     if (!id) return;
     try {
-      var file = DriveApp.getFileById(id[0]), folder = folderFor(parts), parents = file.getParents();
+      var file = DriveApp.getFileById(id[0]), folder = folderFor(parts, key), parents = file.getParents();
       var here = parents.hasNext() && parents.next().getId() === folder.getId();
       var ext = (file.getName().match(/\.[^.]+$/) || [''])[0];
       var named = file.getName().replace(/( \(\d+\))?\.[^.]+$/, '') === clean(base);
@@ -254,12 +269,20 @@ function organizeFiles() {
   }
   list('ops').forEach(function (o) {
     ops[o.id] = o.name;
-    (o.docFiles || []).forEach(function (d) { move(d, [o.name], d.title || 'عقد'); });
+    (o.docFiles || []).forEach(function (d) { move(d, [o.name], d.title || 'عقد', o.id); });
   });
   list('extracts').forEach(function (e) {
     if (!ops[e.opId]) return;
-    (e.attachments || []).forEach(function (a) { move(a, [ops[e.opId], subFolder(a.kind)], a.title || fileBase(a.kind, e)); });
+    (e.attachments || []).forEach(function (a) { move(a, [ops[e.opId], subFolder(a.kind)], a.title || fileBase(a.kind, e), e.opId); });
   });
+  removeEmpty(child(DriveApp.getRootFolder(), 'الميزانية'));
+}
+
+function hasLive(it) { while (it.hasNext()) if (!it.next().isTrashed()) return true; return false; }
+/* فولدرات فاضية (زي فولدر الاسم القديم) تروح سلة المهملات */
+function removeEmpty(folder) {
+  var subs = folder.getFolders();
+  while (subs.hasNext()) { var s = subs.next(); removeEmpty(s); if (!hasLive(s.getFiles()) && !hasLive(s.getFolders())) s.setTrashed(true); }
 }
 
 /* شغلها بإيدك: أي ملف في فولدرات الموقع مبقاش موجود على الموقع يروح سلة المهملات */
