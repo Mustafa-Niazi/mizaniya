@@ -1,4 +1,4 @@
-import { init, db, DEMO, $, $$, esc, chip, empty, stat, table, head, driveUrl, ATTACH, printInvoice, printStatement, balanceLabel, accountHtml, liveDoc, section, dataTable, showSec, invoiceAccount } from './core.js';
+import { init, db, DEMO, $, $$, esc, chip, empty, stat, table, head, driveUrl, ATTACH, printInvoice, printStatement, balanceLabel, accountHtml, liveDoc, section, dataTable, showSec, invoiceAccount, opNumbers, viewMode, setViewMode, viewPicker } from './core.js';
 
 let scope = 'all';
 const view = $('#view');
@@ -101,8 +101,15 @@ function opCard(op) {
   const archived = safeIsArchived(op, db.extracts);
   return `<div class="card flex items-center justify-between gap-3 mb-2">
     <div><div class="font-head text-base font-semibold">${esc(op.name)} <span class="chip ${archived ? 'bg-mid' : 'bg-success text-on-success'}">${archived ? 'منتهية' : 'نشطة'}</span></div>
-    <div class="text-muted">📍 ${esc(op.location)} — النسبة: ${esc(op.pct)}% — ${list.length} مستخلص</div></div>
+    <div class="text-muted">📍 ${esc(op.location)} — النسبة: ${esc(op.pct)}% — ${list.length} مستخلص</div>${opNumbers(op)}</div>
     <a class="btn" href="#op/${esc(op.id)}">تفاصيل ←</a></div>`;
+}
+
+/* الشكل المتقدم: كل عملية في لستة، وجواها لستة المستخلصات */
+function opSection(op) {
+  const list = db.extracts.filter(e => e.opId === op.id).sort(g().extOrder);
+  return section('f-adv-' + op.id, esc(op.name), list.length + ' مستخلص', `<div class="flex items-center justify-between gap-2 flex-wrap mb-2"><div><div class="text-muted">📍 ${esc(op.location)} — النسبة: ${esc(op.pct)}%</div>${opNumbers(op)}</div><a class="btn" href="#op/${esc(op.id)}">تفاصيل ←</a></div>` +
+    section('f-adv-ext-' + op.id, 'المستخلصات', list.length, table(['المستخلص', 'القيمة بدون ضريبة', 'الحالة', ''], list.map(e => `<tr><td>${esc(safeExtLabel(e))}</td><td class="num">${safeMoney(safeEstimates(e, op, db.rates).excl)}</td><td>${chip(safeExtractStatus(e))}</td><td><a class="btn btn-o" href="#ext/${esc(e.id)}">تفاصيل</a></td></tr>`), 'مفيش مستخلصات.')));
 }
 
 function opView(op) {
@@ -157,11 +164,12 @@ function opView(op) {
   }), 'لا توجد مستخلصات لهذه العملية.')}</div>`;
 }
 
-function stepsCard(title, names, steps) {
+function stepsCard(title, names, steps, first) {
   const doneRows = names
     .map((n, i) => ({ n, i, s: steps?.[i] }))
     .filter(({ s }) => s?.done);
 
+  const have = first?.done ? `<div class="flex items-center gap-2 flex-wrap py-1.5 border-b border-line/50 text-base"><span>✅ الورق معايا</span>${first.date ? `<span class="num text-xs text-muted bg-low px-2 py-0.5 rounded">${esc(fmtDMY(first.date))}</span>` : ''}</div>` : '';
   const body = doneRows.length
     ? doneRows.map(({ n, i, s }) => `
         <div class="flex items-center gap-2 flex-wrap py-1.5 border-b border-line/50 last:border-0 text-base">
@@ -170,9 +178,9 @@ function stepsCard(title, names, steps) {
           ${s?.note ? `<span class="text-xs text-primary bg-mid/60 px-2 py-0.5 rounded">ملاحظة: ${esc(s.note)}</span>` : ''}
         </div>
       `).join('')
-    : `<div class="text-muted text-sm py-1">لا توجد مراحل مكتملة بعد.</div>`;
+    : have ? '' : `<div class="text-muted text-sm py-1">لا توجد مراحل مكتملة بعد.</div>`;
 
-  return `<div class="card"><b>${title}</b><div class="mt-2">${body}</div></div>`;
+  return `<div class="card"><b>${title}</b><div class="mt-2">${have}${body}</div></div>`;
 }
 
 /* تقديري → المطلوب (لما يتحسب) → المدفوع (لما يندفع). الصفر قيمة عادية */
@@ -191,10 +199,9 @@ function extView(e, op) {
   return `<a class="btn btn-o mb-3" href="#op/${esc(op.id)}">→ رجوع للمستخلصات</a>${head(esc(op.name) + ' — ' + esc(safeExtLabel(e)))}
   <div class="card mb-3 text-base">${chip(safeExtractStatus(e))} أضافه: <b>${esc(e.createdByName || '—')}</b> <span class="num text-muted">${esc(fmtDMY((e.createdAt || '').slice(0, 10)))}</span>
     <div class="text-muted">الفترة: ${esc(fmtDMY(e.startDate))} ← ${esc(fmtDMY(e.endDate))} | تاريخ العلم: ${esc(fmtDMY(e.knownDate))}</div>
-    ${e.notes ? `<div class="mt-2 inline-block bg-mid/60 text-primary px-2.5 py-1 rounded text-sm">ملاحظة: ${esc(e.notes)}</div>` : ''}
-    ${e.feeChange && e.feeReasonFront ? `<div class="mt-2 bg-info text-on-info px-2.5 py-1 rounded text-sm">${esc(g().feeDiff(e, op))}${e.feeReason ? `<br>السبب: ${esc(e.feeReason)}` : ''}</div>` : ''}</div>
+    ${e.notes ? `<div class="mt-2 inline-block bg-mid/60 text-primary px-2.5 py-1 rounded text-sm">ملاحظة: ${esc(e.notes)}</div>` : ''}</div>
   <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-3">${stat('قيمة المستخلص', x.excl)}${stat('شامل الضريبة', x.incl)}${moneyCard(e, 'ins', x.ins, 'text-primary')}${moneyCard(e, 'labor', x.labor, 'text-secondary')}</div>
-  <div class="grid md:grid-cols-2 gap-3 mb-3">${code('رقم المستخلص في التأمينات', e.insExtractNo || e.insCode)}${code('رقم المستخلص في العمالة', e.laborCode)}${stepsCard('التأمينات الاجتماعية', insStepsList(), e.insSteps)}${stepsCard('العمالة غير المنتظمة', labStepsList(), e.laborSteps)}</div>
+  <div class="grid md:grid-cols-2 gap-3 mb-3">${code('رقم المستخلص في التأمينات', e.insExtractNo || e.insCode)}${code('رقم المستخلص في العمالة', e.laborCode)}${stepsCard('التأمينات الاجتماعية', insStepsList(), e.insSteps)}${stepsCard('العمالة غير المنتظمة', labStepsList(), e.laborSteps, e.laborHave)}</div>
   <div class="card mb-3 text-base">شهادات الجهاز: ${e.cert?.done ? `✅ اتقدمت <span class="num">${esc(fmtDMY(e.cert.date))}</span> ${e.cert.note ? `<span class="text-xs text-primary bg-mid/60 px-2 py-0.5 rounded mr-1">ملاحظة: ${esc(e.cert.note)}</span>` : ''}` : 'لسه'}</div>
   ${attSection((e.attachments || []).length + (op.docFiles || []).length, attachmentsDetails(e, op))}`;
 }
@@ -226,7 +233,8 @@ function render() {
   if (route === 'op') { const op = db.ops.find(o => o.id === id); if (op) { view.innerHTML = opView(op); return; } }
   const active = db.ops.filter(o => !safeIsArchived(o, db.extracts));
   const old = db.ops.filter(o => safeIsArchived(o, db.extracts));
-  view.innerHTML = head('العمليات') + (active.map(opCard).join('') || empty('لا توجد عمليات نشطة.')) + (old.length ? `<h2 class="font-head font-semibold my-3">العمليات المنتهية</h2>` + old.map(opCard).join('') : '');
+  const card = viewMode() === 'advanced' ? opSection : opCard;
+  view.innerHTML = head('العمليات') + viewPicker() + (active.map(card).join('') || empty('لا توجد عمليات نشطة.')) + (old.length ? `<h2 class="font-head font-semibold my-3">العمليات المنتهية</h2>` + old.map(card).join('') : '');
 }
 
 view.addEventListener('click', ev => {
@@ -264,7 +272,7 @@ view.addEventListener('click', ev => {
   }
 });
 
-view.addEventListener('change', ev => { if (ev.target.id === 'scope') { scope = ev.target.value; render(); } });
+view.addEventListener('change', ev => { if (ev.target.id === 'scope') { scope = ev.target.value; render(); } if (ev.target.id === 'view-mode') { setViewMode(ev.target.value); render(); } });
 addEventListener('hashchange', () => { render(); scrollTo(0, 0); });
 $('#demo').hidden = !DEMO;
 init({ change: render, needAuth: false });

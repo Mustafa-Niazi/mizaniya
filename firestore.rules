@@ -12,7 +12,7 @@ service cloud.firestore {
       allow read: if true;
       allow create, delete: if isOwner();
       allow update: if isOwner() || ((may('manage') || may('edit'))
-        && !changed().hasAny(['pct','priceIns','priceLabor','priceCombined','pricingMode','hasFileFee','feeNow','createdBy']));
+        && !changed().hasAny(['pct','priceIns','priceLabor','priceCombined','pricingMode','hasFileFee','feeNow','packs','createdBy']));
     }
     match /extracts/{id} {
       allow read: if true;

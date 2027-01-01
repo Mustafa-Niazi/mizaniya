@@ -28,7 +28,7 @@ export const balanceLabel = b => b >= 0 ? 'الباقي لمصطفى' : 'الب�
 export const attachLinks = e => (e.attachments || []).map(a => `<a class="btn btn-o" target="_blank" rel="noopener" href="${esc(driveUrl(a))}">📎 ${ATTACH[a.kind] || 'مرفق'}: ${esc(a.name)}</a>`).join(' ');
 
 /* ---------- البيانات ---------- */
-export const db = { front: {}, ops: [], extracts: [], payments: [], invoices: [], users: [], log: [], requests: [], logConfig: { mode: 'all', viewers: [], users: [] }, rates: getRates() };
+export const db = { front: {}, ops: [], extracts: [], payments: [], invoices: [], users: [], log: [], requests: [], logConfig: { mode: 'all', viewers: [], users: [] }, rates: getRates(), backupCount: {}, autoBackup: {} };
 export let me = null;
 export const can = k => !!me && (me.owner || !!me.perms?.[k]);
 export const canOp = id => !!me && (me.owner || !me.perms?.ops?.length || me.perms.ops.includes(id));
@@ -41,6 +41,7 @@ let fb, auth, store, onChange = () => {}, onError = (m, e) => {
 };
 const DKEY = 'mizaniya_demo_v1';
 const SKEY = 'mizaniya_demo_me_v1';
+const CKEY = 'mizaniya_front_cache';
 const demoRead = () => { try { return JSON.parse(localStorage.getItem(DKEY)) || {}; } catch { return {}; } };
 function demoApply() {
   const d = demoRead();
@@ -48,6 +49,8 @@ function demoApply() {
   db.logConfig = d.logConfig || { mode: 'all', viewers: [], users: [] };
   db.rates = d.rates || getRates();
   db.front = (d.settings || []).find(x => x.id === 'front') || {};
+  db.backupCount = (d.settings || []).find(x => x.id === 'backupCount') || {};
+  db.autoBackup = (d.settings || []).find(x => x.id === 'autoBackup') || {};
 }
 
 export async function init({ change, needAuth } = {}) {
@@ -63,14 +66,24 @@ export async function init({ change, needAuth } = {}) {
     onChange();
     return;
   }
+  /* الفرونت: اعرض آخر بيانات على الجهاز فوراً، والجديد يحل محلها لما يوصل */
+  if (!needAuth) {
+    try { const saved = JSON.parse(localStorage.getItem(CKEY)); if (saved?.ops) { Object.assign(db, saved); onChange(); } } catch {}
+    const show = onChange;
+    onChange = () => { show(); try { localStorage.setItem(CKEY, JSON.stringify({ ops: db.ops, extracts: db.extracts, payments: db.payments, invoices: db.invoices, rates: db.rates, front: db.front })); } catch {} };
+  }
+  globalThis.__step = 'تحميل Firebase';
   const V = 'https://www.gstatic.com/firebasejs/10.12.2/';
   let app, a, f;
-  try { [app, a, f] = await Promise.all([import(V + 'firebase-app.js'), import(V + 'firebase-auth.js'), import(V + 'firebase-firestore.js')]); }
+  try { [app, a, f] = await Promise.all([import(V + 'firebase-app.js'), needAuth ? import(V + 'firebase-auth.js') : null, import(V + 'firebase-firestore.js')]); }
   catch (e) { return onError('مش قادر أحمل Firebase. راجع النت.', e); }
   fb = { app, a, f };
   const inst = app.initializeApp(C.firebase);
-  auth = a.getAuth(inst);
-  store = f.getFirestore(inst);
+  /* من غير getAuth: بيحمّل إطار تسجيل دخول جوجل، وده بيعلّق سفاري على الأيفون */
+  if (needAuth) auth = a.initializeAuth(inst, { persistence: [a.browserLocalPersistence, a.inMemoryPersistence] });
+  const ios = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  store = ios ? f.initializeFirestore(inst, { experimentalForceLongPolling: true }) : f.getFirestore(inst);
+  globalThis.__step = needAuth ? 'التأكد من الدخول' : 'تحميل البيانات';
 
   let alerted = false;
   const notifyReadError = () => {
@@ -117,6 +130,7 @@ export async function init({ change, needAuth } = {}) {
         me = { uid: user.uid, name: C.ownerName || 'المالك', owner: true, perms: {} };
         stops.push(watch('payments'), watch('invoices'), watch('requests'), watch('users'), watch('log'));
         stops.push(syncLogins());
+        for (const k of ['backupCount', 'autoBackup']) stops.push(f.onSnapshot(f.doc(store, 'settings', k), s => { db[k] = s.data() || {}; onChange(); }, () => {}));
         const r = f.doc(store, 'settings', 'rates');
         if (!(await f.getDoc(r)).exists()) await f.setDoc(r, { rates: getRates() });
       } else {
@@ -276,7 +290,7 @@ export async function upload(file, dest = {}) {
   const res = await fetch(C.uploadUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify({ idToken: await auth.currentUser.getIdToken(), name: file.name, mime: file.type, folder: dest.folder, base: dest.base, key: dest.key, base64 })
+    body: JSON.stringify({ idToken: await auth.currentUser.getIdToken(), name: file.name, mime: file.type, folder: dest.folder, base: dest.base, key: dest.key, was: dest.was, base64 })
   });
   const out = await res.json();
   if (!out.url) throw new Error(out.error || 'فشل رفع الملف');
@@ -291,7 +305,7 @@ async function script(body) {
 /* هل Apps Script المنشور هو النسخة الجديدة؟ */
 export async function scriptIsNew() {
   if (DEMO || !C.uploadUrl) return true;
-  try { return (await script({ action: 'ping' })).v >= 5; } catch { return false; }
+  try { return (await script({ action: 'ping' })).v >= 8; } catch { return false; }
 }
 const fileId = url => String(url || '').match(/[-\w]{25,}/)?.[0];
 /* مسح من الدرايف (بيروح سلة المهملات) */
@@ -322,6 +336,28 @@ export async function folderAction(action, name, to, key) {
   try { if ((await script({ action, name, to, key })).ok) return; } catch {}
   toast('فولدر الدرايف ما اتحدثش.');
 }
+
+/* نسخة على الدرايف دلوقتي، ورجوع ملفات نسخة من المهملات */
+export async function driveAction(action, extra = {}) {
+  if (DEMO || !C.uploadUrl) return null;
+  try { return await script({ ...extra, action }); } catch { return null; }
+}
+/* ضغطة على الرقم تنسخه */
+document.addEventListener('click', ev => {
+  const c = ev.target.closest('[data-tapcopy]');
+  if (!c) return;
+  ev.preventDefault(); ev.stopPropagation();
+  navigator.clipboard?.writeText(c.dataset.tapcopy).then(() => toast('اتنسخ: ' + c.dataset.tapcopy), () => toast('ما اتنسخش.'));
+}, true);
+export const opNumbers = op => {
+  const list = [['الرقم التأميني', op.insNo], ['رقم العمالة', op.laborNo]].filter(([, v]) => v);
+  return list.length ? `<div class="flex flex-wrap gap-2 mt-1">${list.map(([t, v]) => `<span class="tap-copy" data-tapcopy="${esc(v)}" title="اضغط للنسخ">${t}: <b class="num">${esc(v)}</b></span>`).join('')}</div>` : '';
+};
+
+/* شكل العرض: كل واحد بيختار على جهازه */
+export const viewMode = () => { try { return localStorage.getItem('mizaniya_view') || 'normal'; } catch { return 'normal'; } };
+export const setViewMode = v => { try { localStorage.setItem('mizaniya_view', v); } catch {} };
+export const viewPicker = () => `<label class="flex items-center gap-2 mb-3 text-sm">الشكل <select id="view-mode" class="ctl !pl-8"><option value="normal">العادي</option><option value="advanced" ${viewMode() === 'advanced' ? 'selected' : ''}>المتقدم</option></select></label>`;
 
 /* رسالة صغيرة بدل alert */
 export function toast(msg) {
@@ -356,6 +392,7 @@ const d_ = v => v ? esc(dmy(v)) : '—';
 const who = b => Math.abs(b) < 0.01 ? '0.00' : fmtMoney(Math.abs(b)) + ' ' + (b > 0 ? 'لمصطفى' : 'لماجيك');
 function statusOf(i) {
   const paid = Number(i.paid) || 0, left = Number(i.remaining) || 0;
+  if (i.zero) return '<span class="chip bg-low">بدون مبلغ</span>';
   if (left <= 0.009) return '<span class="chip bg-success text-on-success">خالص</span>';
   if (paid > 0.009) return `<span class="chip bg-warning text-on-warning">اندفع جزء</span><div class="part-note">اندفع ${fmtMoney(paid)} من ${fmtMoney(i.amount)} — باقي ${fmtMoney(left)}</div>`;
   return '<span class="chip bg-low">ما اندفعش</span>';
@@ -410,7 +447,7 @@ export const showSec = (vis, k) => !vis || vis[k] !== false;
 /* كشف الحساب: أرقام كبيرة، وبعدها كل قسم بسهم. opts: print, vis (أقسام ظاهرة), extra (أقسام زيادة) */
 export function accountHtml(s, opening, opts = {}) {
   const period = opening !== undefined, vis = opts.vis, print = !!opts.print;
-  const pending = (s.pending || []).filter(i => i.remaining > 0.009 || i.paid > 0.009);
+  const pending = (s.pending || []).filter(i => i.remaining > 0.009 || i.paid > 0.009 || i.zero);
   const amountOf = v => Math.abs(v) < 0.01 ? '0.00' : fmtMoney(Math.abs(v));
   const top = `<div class="acc-top">${showSec(vis, 'done') ? box(period ? 'الشغل اللي خلص في المدة' : 'الشغل اللي خلص', fmtMoney(s.due)) : ''}${period ? box('رصيد قبل المدة', who(opening)) : showSec(vis, 'pending') ? box('الشغل اللي لسه مخلصش', fmtMoney(s.pendingTotal), 'wait') : ''}
     ${showSec(vis, 'payments') ? box('اللي اندفع', fmtMoney(s.paid)) : ''}${box(balanceLabel(s.balance), amountOf(s.balance), 'main')}</div>`;
@@ -424,7 +461,7 @@ export function accountHtml(s, opening, opts = {}) {
   if (!period) defs.push(['pending', 'الشغل اللي لسه مخلصش', fmtMoney(s.pendingTotal), [...work(false), ...(opts.follow && !print ? [{ label: 'إجراء', html: opts.follow }] : [])], pending]);
   if (opts.payments !== false) defs.push(['payments', 'الدفعات', fmtMoney(s.paid), [dateCol, money_(['المبلغ', 'amount']), { label: 'ملاحظة', html: p => esc(p.note || 'دفعة') }, { label: 'راحت في', html: p => esc(p.to || '—') }], s.payments]);
   if (!print) defs.push(['moves', 'حركة الحساب', '', [dateCol, { label: 'البيان', html: r => esc(r.text), sort: r => r.text },
-    { label: 'شغل خلص', cls: 'num', html: r => r.due ? fmtMoney(r.due) : '—', sort: r => r.due }, { label: 'اندفع', cls: 'num', html: r => r.paid ? fmtMoney(r.paid) : '—', sort: r => r.paid },
+    { label: 'شغل خلص', cls: 'num', html: r => r.order ? '—' : fmtMoney(r.due), sort: r => r.due }, { label: 'اندفع', cls: 'num', html: r => r.paid ? fmtMoney(r.paid) : '—', sort: r => r.paid },
     { label: 'الرصيد', cls: 'num', html: r => who(r.balance) }], globalThis.ledger(s.items, s.payments, opening || 0)]);
   const body = defs.filter(d => showSec(vis, d[0])).map(([key, title, total, cols, rows]) => print
     ? title2(`${title} — ${total}`) + table(cols.map(c => c.label), rows.map(r => `<tr>${cols.map(c => `<td class="${c.cls || ''}">${c.html(r)}</td>`).join('')}</tr>`), 'مفيش.')
@@ -444,7 +481,7 @@ export function invoiceAccount(lines) {
   [...s.pending, ...s.items].forEach(i => { info[i.id] = i; });
   const rows = lines.map(x => {
     const amount = Number(x.amount) || 0, got = left[x.id] <= 0.009 ? amount : Math.min(paid[x.id] || 0, amount), rest = Math.max(0, Math.round((amount - got) * 100) / 100);
-    const text = rest <= 0.009 ? 'اتحاسب عليه' : got > 0.009 ? `اندفع ${fmtMoney(got)} — باقي ${fmtMoney(rest)}` : 'لسه ما اتحاسبش';
+    const text = amount <= 0.009 ? 'بدون مبلغ' : rest <= 0.009 ? 'اتحاسب عليه' : got > 0.009 ? `اندفع ${fmtMoney(got)} — باقي ${fmtMoney(rest)}` : 'لسه ما اتحاسبش';
     return { got, rest, text, why: info[x.id]?.why || '', whyFront: info[x.id]?.whyFront || '' };
   });
   const sum = k => Math.round(rows.reduce((t, r) => t + r[k], 0) * 100) / 100;
@@ -460,7 +497,7 @@ export function printInvoice(inv, front) {
   globalThis.statement(db, 'all').items.forEach(i => { dates[i.id] = i.date; });
   const no = String(inv.no).trim(), acc = invoiceAccount(inv.items);
   printSheet(`${no.startsWith('فاتورة') ? no : 'فاتورة رقم ' + no}\u2003\u2003\u2003بتاريخ ${dmy(inv.date)}`,
-    table(['م', 'العملية', 'البند', 'تاريخ الخلوص', 'المبلغ', 'الحساب'], inv.items.map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.opName)}</td><td>${esc(i.label)}${acc.rows[n].whyFront ? `<div class="part-note">${esc(acc.rows[n].whyFront)}</div>` : ''}</td><td class="num">${d_(i.date || dates[i.id])}</td><td class="num">${fmtMoney(i.amount)}</td><td>${acc.rows[n].text}</td></tr>`)) +
+    table(['م', 'العملية', 'البند', 'تاريخ الانتهاء', 'المبلغ', 'الحساب'], inv.items.map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.opName)}</td><td>${esc(i.label)}${acc.rows[n].whyFront ? `<div class="part-note">${esc(acc.rows[n].whyFront)}</div>` : ''}</td><td class="num">${d_(i.date || dates[i.id])}</td><td class="num">${fmtMoney(i.amount)}</td><td>${acc.rows[n].text}</td></tr>`)) +
     `<div style="margin-top:12px;font-size:15px;font-weight:700">الإجمالي: ${fmtMoney(inv.total)} ج.م — اتحاسب منه: ${fmtMoney(acc.got)} — الباقي: ${fmtMoney(acc.rest)}</div>${inv.notes ? `<p style="margin-top:8px">${esc(inv.notes)}</p>` : ''}`);
 }
 export function head(title) {

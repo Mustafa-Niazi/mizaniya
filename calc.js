@@ -46,10 +46,14 @@ function extractStatus(e) {
   if (!e) return { text: 'اتضاف — لسه', tone: 'info' };
   var ins = stepDone(e.insSteps, 5), lab = stepDone(e.laborSteps, 2);
   if (ins && lab) return { text: 'خلص تأمينات وعمالة', tone: 'success' };
-  if (ins) return { text: 'خلص تأمينات فقط', tone: 'success' };
-  if (lab) return { text: 'خلص عمالة فقط', tone: 'success' };
-  for (var i = 4; i >= 0; i--) if (stepDone(e.insSteps, i)) return { text: INS_STEPS[i], tone: i ? 'warning' : 'info' };
-  return { text: 'اتضاف — لسه', tone: 'info' };
+  var insTxt = ins ? 'خلص' : '';
+  for (var i = 4; !insTxt && i >= 0; i--) if (stepDone(e.insSteps, i)) insTxt = ['في الجهاز', 'مع المهندسة', 'معايا', 'اتقدم', 'اتحسب'][i];
+  var labTxt = lab ? 'خلص' : stepDone(e.laborSteps, 1) ? 'اتحسب' : stepDone(e.laborSteps, 0) ? 'اتقدم' : e.laborHave && e.laborHave.done ? 'معايا' : '';
+  if (ins && !labTxt) return { text: 'خلص تأمينات فقط', tone: 'success' };
+  if (lab && !insTxt) return { text: 'خلص عمالة فقط', tone: 'success' };
+  var text = [insTxt ? 'تأمينات: ' + insTxt : '', labTxt ? 'عمالة: ' + labTxt : ''].filter(Boolean).join(' · ');
+  if (!text) return { text: 'اتضاف — لسه', tone: 'info' };
+  return { text: text, tone: ins || lab ? 'success' : text === 'تأمينات: في الجهاز' ? 'info' : 'warning' };
 }
 /* أتعابك على المستخلص: '' = زي العقد (بيمشي مع سعر العقد حتى لو اتغير)، 'separate' = منفصلين بسعر خاص، 'extra' = زيادة على العقد */
 function feeChoiceOf(e) { return e && (e.feeChange === 'separate' || e.feeChange === 'extra') ? e.feeChange : ''; }
@@ -75,6 +79,14 @@ function extractFee(e, op) {
     ? [{ on: p.both.on, amount: p.both.amount, done: insDone && labDone, name: 'تأمينات + عمالة' }]
     : [{ on: p.ins.on, amount: p.ins.amount, done: insDone, name: 'تأمينات' }, { on: p.lab.on, amount: p.lab.amount, done: labDone, name: 'عمالة' }];
   var ready = [], pending = [];
+  /* تخفيض خلى السعر صفر: البند يفضل ظاهر بصفر */
+  var counted = parts.filter(function (x) { return x.on; });
+  var zero = !!p.choice && counted.length > 0 && counted.every(function (x) { return x.amount <= 0; });
+  if (zero) {
+    out.zero = true; out.done = counted.every(function (x) { return x.done; });
+    out[out.done ? 'readyKind' : 'pendingKind'] = counted.map(function (x) { return x.name; }).join(' + ');
+    return out;
+  }
   parts.forEach(function (x) {
     if (!x.on || x.amount <= 0) return;
     out.full += x.amount;
@@ -93,6 +105,35 @@ function feeDiff(e, op) {
   if (!feeChoiceOf(e)) return '';
   var plain = {}; for (var k in e) plain[k] = e[k]; plain.feeChange = '';
   return diffText(extractFee(plain, op).full, extractFee(e, op).full);
+}
+/* باكدج: كذا مستخلص بسعر واحد. متسجلة في العقد op.packs = [{id, members, price, reason, front}] */
+function packsOf(db) {
+  var out = { packs: {}, alias: {} };
+  ((db && db.ops) || []).forEach(function (o) {
+    (o.packs || []).forEach(function (k) {
+      var m = ((db && db.extracts) || []).filter(function (e) { return e.opId === o.id && (k.members || []).indexOf(e.id) >= 0; }).sort(extOrder);
+      if (!m.length) return;
+      out.packs[k.id] = { pack: k, op: o, members: m };
+      m.forEach(function (e) { out.alias[e.id] = k.id; });
+    });
+  });
+  return out;
+}
+function packInfo(x) {
+  var kinds = {}, done = true, normal = 0;
+  x.members.forEach(function (e) {
+    var p = feeParts(e, x.op), ins = stepDone(e.insSteps, 5), lab = stepDone(e.laborSteps, 2);
+    var insOn = p.mode === 'combined' ? p.both.on : p.ins.on, labOn = p.mode === 'combined' ? p.both.on : p.lab.on;
+    if (insOn) kinds['تأمينات'] = 1;
+    if (labOn) kinds['عمالة'] = 1;
+    if (!insOn && !labOn) done = done && ins && lab;
+    else done = done && (!insOn || ins) && (!labOn || lab);
+    var plain = {}; for (var k in e) plain[k] = e[k]; plain.feeChange = '';
+    normal += extractFee(plain, x.op).full;
+  });
+  var price = r2Calc(x.pack.price), why = [diffText(r2Calc(normal), price), x.pack.reason ? 'السبب: ' + x.pack.reason : ''].filter(Boolean).join(' — ');
+  return { price: price, done: done, kind: Object.keys(kinds).join(' + '), why: why, whyFront: x.pack.front ? why : '',
+    label: x.members.map(extLabel).join(' + ') + ' (باكدج)', date: x.members.map(doneDate).sort().pop() };
 }
 /* تاريخ خلوص المستخلص (لكشف الحساب بمدة) */
 function doneDate(e) {
@@ -162,12 +203,19 @@ function paymentTo(db, p, only) {
   var full = {};
   (db.ops || []).forEach(function (o) { full['file:' + o.id] = fileFee(o); });
   (db.extracts || []).forEach(function (e) { var o = (db.ops || []).filter(function (x) { return x.id === e.opId; })[0]; full[e.id] = extractFee(e, o).full; });
+  var pk = packsOf(db), key = function (id) { return pk.alias[id] || id; };
+  Object.keys(pk.packs).forEach(function (id) { var i = packInfo(pk.packs[id]); names[id] = pk.packs[id].op.name + ' — ' + i.label; full[id] = i.price; });
   /* اللي اندفع على البند قبل الدفعة دي */
   var order = (db.payments || []).slice().sort(function (a, b) { return String(a.date).localeCompare(String(b.date)) || String(a.id).localeCompare(String(b.id)); });
   var before = {};
-  for (var i = 0; i < order.length && order[i].id !== p.id; i++) (order[i].allocations || []).forEach(function (a) { before[a.itemId] = num(before[a.itemId]) + num(a.amount); });
+  for (var i = 0; i < order.length && order[i].id !== p.id; i++) (order[i].allocations || []).forEach(function (a) { before[key(a.itemId)] = num(before[key(a.itemId)]) + num(a.amount); });
   var out = [], used = 0;
+  var merged = [];
   (p.allocations || []).forEach(function (a) {
+    var id = key(a.itemId), had = merged.filter(function (m) { return m.itemId === id; })[0];
+    if (had) had.amount = r2Calc(had.amount + num(a.amount)); else merged.push({ itemId: id, amount: num(a.amount) });
+  });
+  merged.forEach(function (a) {
     if (!names[a.itemId]) return;
     used += num(a.amount);
     var left = r2Calc(full[a.itemId] - num(before[a.itemId]) - num(a.amount));
@@ -186,30 +234,37 @@ function statement(db, opId, defer) {
   var allOps = (db && db.ops) || [], allExtracts = (db && db.extracts) || [], allPayments = (db && db.payments) || [];
   var rates = (db && db.rates) || DEFAULT_RATES;
   var ops = allOps.filter(function (o) { return o && (opId === 'all' || o.id === opId); });
+  var pk = packsOf(db), key = function (id) { return pk.alias[id] || id; };
 
   var deferred = {};
   if (defer) ((db && db.invoices) || []).forEach(function (inv) {
-    if (inv.visible && inv.type !== 'statement') (inv.deferred || []).forEach(function (d) { deferred[d.id] = r2Calc((deferred[d.id] || 0) + num(d.amount)); });
+    if (inv.visible && inv.type !== 'statement') (inv.deferred || []).forEach(function (d) { deferred[key(d.id)] = r2Calc((deferred[key(d.id)] || 0) + num(d.amount)); });
   });
 
   var paidBy = {}, bulkBy = {};
   allPayments.forEach(function (p) {
     (p.allocations || []).forEach(function (a) {
       if (!a) return;
-      paidBy[a.itemId] = r2Calc((paidBy[a.itemId] || 0) + num(a.amount));
-      if (p.opId === 'bulk') bulkBy[a.itemId] = r2Calc((bulkBy[a.itemId] || 0) + num(a.amount));
+      var id = key(a.itemId);
+      paidBy[id] = r2Calc((paidBy[id] || 0) + num(a.amount));
+      if (p.opId === 'bulk') bulkBy[id] = r2Calc((bulkBy[id] || 0) + num(a.amount));
     });
   });
 
   var partsBy = {};
   allPayments.slice().sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); }).forEach(function (p) {
-    (p.allocations || []).forEach(function (a) { if (a && num(a.amount) > 0) (partsBy[a.itemId] = partsBy[a.itemId] || []).push({ date: p.date, amount: r2Calc(a.amount) }); });
+    (p.allocations || []).forEach(function (a) { if (a && num(a.amount) > 0) (partsBy[key(a.itemId)] = partsBy[key(a.itemId)] || []).push({ date: p.date, amount: r2Calc(a.amount) }); });
   });
   var items = [], pending = [], inScope = {};
-  function push(id, op, name, ready, readyKind, waiting, waitingKind, date, e) {
-    var why = '', whyFront = '';
+  function push(id, op, name, ready, readyKind, waiting, waitingKind, date, e, more) {
+    var why = (more && more.why) || '', whyFront = (more && more.whyFront) || '';
     if (e && feeChoiceOf(e)) { why = [feeDiff(e, op), e.feeReason ? 'السبب: ' + e.feeReason : ''].filter(Boolean).join(' — '); if (e.feeReasonFront) whyFront = why; }
     inScope[id] = true;
+    if (more && more.zero) {
+      var row = { id: id, opId: op.id, opName: op.name, label: name + (readyKind || waitingKind ? ' — أتعاب ' + (readyKind || waitingKind) : ''), amount: 0, zero: true, date: more.done ? date : '', why: why, whyFront: whyFront, parts: [], paid: 0, bulkPaid: 0, remaining: 0 };
+      (more.done ? items : pending).push(row);
+      return;
+    }
     var paid = paidBy[id] || 0, cut = Math.min(ready, deferred[id] || 0);
     ready = r2Calc(ready - cut); waiting = r2Calc(waiting + cut);
     if (ready > 0) items.push({ id: id, opId: op.id, opName: op.name, label: name + (readyKind ? ' — أتعاب ' + readyKind : ''), amount: ready, date: date, why: why, whyFront: whyFront, parts: partsBy[id] || [],
@@ -223,20 +278,29 @@ function statement(db, opId, defer) {
     var opened = fileDone(op);
     var openedOn = opened ? [op.fileSteps.opened.date, op.pricingMode === 'combined' ? op.fileSteps.labor.date : ''].sort().pop() : '';
     if (f > 0) push('file:' + op.id, op, 'رسوم فتح الملف', opened ? r2Calc(f) : 0, '', opened ? 0 : r2Calc(f), '', openedOn || '');
+    var shownPack = {};
     allExtracts.filter(function (e) { return e && e.opId === op.id; }).sort(extOrder).forEach(function (e) {
+      var k = pk.alias[e.id];
+      if (k) {
+        if (shownPack[k]) return;
+        shownPack[k] = true;
+        var i = packInfo(pk.packs[k]);
+        push(k, op, i.label, i.done ? i.price : 0, i.done ? i.kind : '', i.done ? 0 : i.price, i.done ? '' : i.kind, i.date, null, { why: i.why, whyFront: i.whyFront, zero: i.price <= 0, done: i.done });
+        return;
+      }
       var fee = extractFee(e, op);
-      push(e.id, op, extLabel(e), fee.ready, fee.readyKind, r2Calc(fee.full - fee.ready), fee.pendingKind, doneDate(e), e);
+      push(e.id, op, extLabel(e), fee.ready, fee.readyKind, r2Calc(fee.full - fee.ready), fee.pendingKind, doneDate(e), e, { zero: fee.zero, done: fee.done });
     });
   });
 
   var ids = ops.map(function (o) { return o.id; }), payments = [], unallocated = 0;
   var known = {};
   allOps.forEach(function (o) { known['file:' + o.id] = true; });
-  allExtracts.forEach(function (e) { known[e.id] = true; });
+  allExtracts.forEach(function (e) { known[key(e.id)] = true; });
   allPayments.forEach(function (p) {
     if (!p) return;
-    var share = r2Calc((p.allocations || []).reduce(function (t, a) { return a && inScope[a.itemId] ? t + num(a.amount) : t; }, 0));
-    var used = r2Calc((p.allocations || []).reduce(function (t, a) { return a && known[a.itemId] ? t + num(a.amount) : t; }, 0));
+    var share = r2Calc((p.allocations || []).reduce(function (t, a) { return a && inScope[key(a.itemId)] ? t + num(a.amount) : t; }, 0));
+    var used = r2Calc((p.allocations || []).reduce(function (t, a) { return a && known[key(a.itemId)] ? t + num(a.amount) : t; }, 0));
     var free = r2Calc(Math.max(0, num(p.amount) - used));
     if (opId === 'all' || ids.indexOf(p.opId) >= 0) {
       /* دفعة العملية: لو جزء منها اتوزع على عملية تانية ما يتحسبش هنا */
@@ -267,7 +331,7 @@ function periodStatement(db, opId, from, to) {
   var payments = s.payments.filter(function (p) { return inside(p.date || ''); }).sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); });
   var opening = r2Calc(total(s.items.filter(function (i) { return before(i.date || ''); })) - total(s.payments.filter(function (p) { return before(p.date || ''); })));
   return {
-    items: items.map(function (i) { return { id: i.id, opId: i.opId, opName: i.opName, label: i.label, amount: i.amount, date: i.date || '', paid: i.paid, remaining: i.remaining, parts: i.parts, why: i.why, whyFront: i.whyFront }; }),
+    items: items.map(function (i) { return { id: i.id, opId: i.opId, opName: i.opName, label: i.label, amount: i.amount, date: i.date || '', paid: i.paid, remaining: i.remaining, parts: i.parts, why: i.why, whyFront: i.whyFront, zero: !!i.zero }; }),
     payments: payments.map(function (p) { return { date: p.date || '', note: p.note || '', amount: num(p.amount), to: p.to || '' }; }),
     opening: opening, due: total(items), paid: total(payments), balance: r2Calc(opening + total(items) - total(payments))
   };

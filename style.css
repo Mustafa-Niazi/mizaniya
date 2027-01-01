@@ -105,3 +105,5 @@ progress{width:100%;height:8px;accent-color:#893312}
   #print-area tr{break-inside:avoid}
   #print-area .acc-box{-webkit-print-color-adjust:exact;print-color-adjust:exact}
 }
+
+.tap-copy{display:inline-block;border:1px dashed #DCC1B8;border-radius:8px;padding:2px 10px;font-size:12px;background:#fff;cursor:copy}.tap-copy:active{background:#FDEAE4}
