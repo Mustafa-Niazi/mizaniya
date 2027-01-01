@@ -58,6 +58,7 @@ function writeTab(ss, name, rows) {
 function R(cells, style) { return { cells: cells, style: style }; }
 
 function syncSheet() {
+  try { autoBackup(); } catch (e) { console.log('النسخ التلقائي: ' + e); }
   var lock = LockService.getScriptLock(); if (!lock.tryLock(1000)) return;
   var settings = api('settings/rates');
   var db = { ops: list('ops'), extracts: list('extracts'), payments: list('payments'), rates: settings ? fields(settings.fields).rates : DEFAULT_RATES };
@@ -117,7 +118,18 @@ function doPost(e) {
     var user = whoIs(body.idToken);
     if (!user) return json({ error: 'سجل دخول تاني' });
     if (body.action === 'setPassword') return setPassword(user, body);
-    if (body.action === 'ping') return json({ ok: true, v: 5 });
+    if (body.action === 'ping') return json({ ok: true, v: 8 });
+    if (['backupNow', 'restoreFiles', 'getFile', 'listBackups', 'readBackup', 'writeBackup', 'deleteBackup', 'ensureTrigger'].indexOf(body.action) >= 0) {
+      if (!isOwnerUser(user)) return json({ error: 'للمالك بس' });
+      if (body.action === 'getFile') return getFile(body.id);
+      if (body.action === 'listBackups') return json({ ok: true, list: listBackups() });
+      if (body.action === 'readBackup') return json({ ok: true, content: backupFile(body.id).getBlob().getDataAsString() });
+      if (body.action === 'writeBackup') return writeBackup(body.id, body.content);
+      if (body.action === 'deleteBackup') { backupFile(body.id).setTrashed(true); pruneStore(); return json({ ok: true }); }
+      if (body.action === 'ensureTrigger') return ensureTrigger();
+      var done = body.action === 'backupNow' ? makeBackup() : organizeFiles(true);
+      done.ok = true; return json(done);
+    }
     if (body.action === 'trash' || body.action === 'rename' || body.action === 'place') return manageFile(user, body);
     if (body.action === 'trashFolder' || body.action === 'renameFolder') return manageFolder(user, body);
     if (String(user.email).toLowerCase() !== OWNER_EMAIL.toLowerCase()) {
@@ -135,6 +147,7 @@ function doPost(e) {
       file = folder.createFile(Utilities.newBlob(Utilities.base64Decode(body.base64), body.mime, name));
     } finally { lock.releaseLock(); }
     file.setDescription(user.localId);
+    if (body.was && isOwnerUser(user)) tagCopy(storeIndex()[body.was], file.getId());
     file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
     return json({ url: 'https://drive.google.com/file/d/' + file.getId() + '/view', name: file.getName() });
   } catch (err) { return json({ error: String(err) }); }
@@ -252,20 +265,39 @@ function manageFolder(user, body) {
 }
 
 /* شغلها مرة واحدة: بتنقل المرفقات القديمة للفولدرات الجديدة (اللينكات بتفضل شغالة) */
-function organizeFiles() {
-  var ops = {};
+function organizeFiles(useCopies) {
+  var ops = {}, restored = 0, copied = 0, missing = [], map = {}, store = useCopies === true ? storeIndex() : null;
   function move(att, parts, base, key) {
     var id = String(att.url || '').match(/[-\w]{25,}/);
     if (!id) return;
     try {
-      var file = DriveApp.getFileById(id[0]), folder = folderFor(parts, key), parents = file.getParents();
+      var file = DriveApp.getFileById(id[0]);
+      if (file.isTrashed()) { file.setTrashed(false); restored++; }
+      var folder = folderFor(parts, key), parents = file.getParents();
       var here = parents.hasNext() && parents.next().getId() === folder.getId();
       var ext = (file.getName().match(/\.[^.]+$/) || [''])[0];
       var named = file.getName().replace(/( \(\d+\))?\.[^.]+$/, '') === clean(base);
       if (here && named) return;
       if (!named) file.setName(freeName(folder, clean(base), ext));
       if (!here) file.moveTo(folder);
-    } catch (e) { console.log(e); }
+    } catch (e) { console.log(e); fromStore(id[0], parts, base, key); }
+  }
+  /* الملف اتمسح نهائي: نرجعه من نسخ الدرايف بلينك جديد */
+  function fromStore(id, parts, base, key) {
+    if (!store || map[id] || missing.indexOf(id) >= 0) return;
+    var copy = store[id];
+    if (!copy) { missing.push(id); return; }
+    var used = String(copy.getDescription()).split(',').slice(1); /* رجع قبل كده بلينك جديد؟ */
+    for (var i = used.length - 1; i >= 0; i--) {
+      try { var had = DriveApp.getFileById(used[i]); had.setTrashed(false); had.moveTo(folderFor(parts, key)); map[id] = 'https://drive.google.com/file/d/' + had.getId() + '/view'; restored++; return; }
+      catch (e) { console.log(e); }
+    }
+    var folder = folderFor(parts, key), ext = (copy.getName().match(/\.[^.]+$/) || [''])[0];
+    var file = copy.makeCopy(freeName(folder, clean(base), ext), folder);
+    file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+    tagCopy(copy, file.getId());
+    map[id] = 'https://drive.google.com/file/d/' + file.getId() + '/view';
+    copied++;
   }
   list('ops').forEach(function (o) {
     ops[o.id] = o.name;
@@ -275,7 +307,165 @@ function organizeFiles() {
     if (!ops[e.opId]) return;
     (e.attachments || []).forEach(function (a) { move(a, [ops[e.opId], subFolder(a.kind)], a.title || fileBase(a.kind, e), e.opId); });
   });
+  list('requests').forEach(function (r) {
+    var p = r.status === 'pending' && r.payload;
+    if (!p) return;
+    (p.docFiles || []).forEach(function (d) { move(d, [ops[p.id] || p.name], d.title || 'عقد', p.id); });
+    if (ops[p.opId]) (p.attachments || []).forEach(function (a) { move(a, [ops[p.opId], subFolder(a.kind)], a.title || fileBase(a.kind, p), p.opId); });
+  });
   removeEmpty(child(DriveApp.getRootFolder(), 'الميزانية'));
+  return { restored: restored, copied: copied, missing: missing, map: map };
+}
+
+/* ---------- النسخ الاحتياطي على الدرايف ---------- */
+/* نسخ الملفات: كل ملف مرة واحدة، ومكتوب في وصفه رقم الأصل. محدش بيمسحها من الموقع */
+function fileStore() { return child(child(DriveApp.getRootFolder(), 'نسخ الميزانية'), 'ملفات'); }
+function storeIndex() {
+  var index = {}, it = fileStore().getFiles();
+  while (it.hasNext()) {
+    var f = it.next();
+    if (!f.isTrashed()) String(f.getDescription() || '').split(',').forEach(function (id) { if (id) index[id] = f; });
+  }
+  return index;
+}
+function tagCopy(copy, id) { if (copy) copy.setDescription(copy.getDescription() + ',' + id); }
+function fileIds(data) {
+  var ids = [];
+  function take(x) {
+    ((x && x.docFiles) || []).concat((x && x.attachments) || []).forEach(function (a) {
+      var m = String(a.url || '').match(/[-\w]{25,}/);
+      if (m && ids.indexOf(m[0]) < 0) ids.push(m[0]);
+    });
+  }
+  (data.ops || []).forEach(take);
+  (data.extracts || []).forEach(take);
+  (data.requests || []).forEach(function (r) { if (r.status === 'pending') take(r.payload); });
+  return ids;
+}
+function backupFiles(data) {
+  var index = storeIndex(), store = fileStore(), start = Date.now(), files = [], left = 0;
+  fileIds(data).forEach(function (id) {
+    var copy = index[id];
+    if (!copy) {
+      if (Date.now() - start > 270000) { left++; return; } /* Apps Script بيقف بعد 6 دقايق */
+      try { var file = DriveApp.getFileById(id); copy = file.makeCopy(file.getName(), store); copy.setDescription(id); }
+      catch (e) { console.log(e); return; }
+    }
+    files.push({ id: id, name: copy.getName() });
+  });
+  return { files: files, left: left };
+}
+/* آخر نسخة قبل دي، عشان نعرف إيه زاد وإيه اتشال */
+function lastFiles(folder) {
+  var newest = null, it = folder.getFiles();
+  while (it.hasNext()) {
+    var f = it.next();
+    if (f.getName().indexOf('mizaniya-backup-') === 0 && !f.isTrashed() && (!newest || f.getDateCreated() > newest.getDateCreated())) newest = f;
+  }
+  try { return newest ? (JSON.parse(newest.getBlob().getDataAsString()).files || []).map(function (x) { return x.id; }) : []; }
+  catch (e) { return []; }
+}
+function getFile(id) {
+  var file;
+  try { file = DriveApp.getFileById(id); if (!ours(file)) return json({ error: 'الملف مش تبع الموقع' }); }
+  catch (e) { file = storeIndex()[id]; }
+  if (!file) return json({ error: 'الملف مش موجود' });
+  var blob = file.getBlob();
+  return json({ ok: true, name: file.getName(), base64: Utilities.base64Encode(blob.getBytes()) });
+}
+function backupFolder() { return child(DriveApp.getRootFolder(), 'نسخ الميزانية'); }
+function allBackups() {
+  var out = [], it = backupFolder().getFiles();
+  while (it.hasNext()) { var f = it.next(); if (f.getName().indexOf('mizaniya-backup-') === 0 && !f.isTrashed()) out.push(f); }
+  return out;
+}
+function listBackups() {
+  return allBackups().sort(function (a, b) { return b.getDateCreated() - a.getDateCreated(); }).map(function (f) {
+    return { id: f.getId(), name: f.getName(), at: new Date(f.getDateCreated()).toISOString(), note: f.getDescription() || '' };
+  });
+}
+function backupFile(id) {
+  var found = allBackups().filter(function (f) { return f.getId() === id; })[0];
+  if (!found) throw new Error('النسخة مش موجودة');
+  return found;
+}
+function summary(data, files) {
+  return 'عمليات ' + (data.ops || []).length + ' · مستخلصات ' + (data.extracts || []).length + ' · دفعات ' + (data.payments || []).length + ' · ملفات ' + files;
+}
+function writeBackup(id, content) {
+  var b = JSON.parse(content);
+  if (b.app !== 'mizaniya' || !b.data) return json({ error: 'ده مش ملف نسخة' });
+  var file = backupFile(id);
+  file.setContent(content);
+  file.setDescription(summary(b.data, fileIds(b.data).length));
+  pruneStore();
+  return json({ ok: true });
+}
+/* نسخة الملف تتمسح بس لو مبقتش في أي نسخة ولا على الموقع */
+function pruneStore() {
+  var keep = {}, mark = function (data) { fileIds(data).forEach(function (id) { keep[id] = true; }); };
+  try { allBackups().forEach(function (f) { mark(JSON.parse(f.getBlob().getDataAsString()).data); }); }
+  catch (e) { console.log(e); return; } /* نسخة مش مقروءة: ما نمسحش حاجة */
+  mark({ ops: list('ops'), extracts: list('extracts'), requests: list('requests') });
+  var it = fileStore().getFiles();
+  while (it.hasNext()) {
+    var copy = it.next();
+    if (!String(copy.getDescription() || '').split(',').some(function (id) { return keep[id]; })) copy.setTrashed(true);
+  }
+}
+/* التشغيل التلقائي: مع تحديث الشيت كل 5 دقايق، من غير ما حد يفتح الموقع */
+function ensureTrigger() {
+  var has = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'syncSheet'; });
+  if (!has) ScriptApp.newTrigger('syncSheet').timeBased().everyMinutes(5).create();
+  return json({ ok: true });
+}
+function makeBackup(onlyIfChanged) {
+  var data = {};
+  ['ops', 'extracts', 'payments', 'invoices', 'requests', 'users', 'log'].forEach(function (k) { data[k] = list(k); });
+  var rates = api('settings/rates'), logConfig = api('settings/logConfig'), front = api('settings/front');
+  if (rates) data.rates = fields(rates.fields).rates;
+  if (logConfig) data.logConfig = fields(logConfig.fields || {});
+  if (front) data.front = fields(front.fields || {});
+  var folder = backupFolder();
+  /* لو مفيش أي تعديل من آخر نسخة، التلقائي ما يكررهاش */
+  var same = {}; for (var k in data) if (k !== 'log') same[k] = data[k];
+  var sig = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, JSON.stringify(same), Utilities.Charset.UTF_8).join(',');
+  var props = PropertiesService.getScriptProperties();
+  if (onlyIfChanged && props.getProperty('lastSig') === sig && allBackups().length) return null;
+  var before = lastFiles(folder), saved = backupFiles(data);
+  var now = saved.files.map(function (x) { return x.id; });
+  var prefix = 'mizaniya-backup-' + Utilities.formatDate(new Date(), 'Africa/Cairo', 'yyyy-MM-dd') + '-';
+  var n = 0, files = folder.getFiles();
+  while (files.hasNext()) if (files.next().getName().indexOf(prefix) === 0) n++;
+  var name = prefix + (n + 1) + '.json';
+  folder.createFile(Utilities.newBlob(JSON.stringify({ app: 'mizaniya', at: new Date().toISOString(), data: data, files: saved.files }), 'application/json', name))
+    .setDescription(summary(data, now.length));
+  if (!saved.left) props.setProperty('lastSig', sig);
+  return { name: name, total: now.length, left: saved.left,
+    added: now.filter(function (id) { return before.indexOf(id) < 0; }).length,
+    removed: before.filter(function (id) { return now.indexOf(id) < 0; }).length };
+}
+/* بتتنده مع تحديث الشيت كل 5 دقايق، وتعمل نسخة لما ييجي ميعادها */
+function autoBackup() {
+  var doc = api('settings/autoBackup');
+  if (!doc) return;
+  var c = fields(doc.fields || {});
+  if (!c.freq || c.freq === 'off') return;
+  var now = new Date(), at = function (p) { return Utilities.formatDate(now, 'Africa/Cairo', p); };
+  var day = at('yyyy-MM-dd'), hour = Number(at('H')), slot;
+  if (c.freq === 'daily') {
+    var passed = (c.hours || []).map(Number).filter(function (h) { return h <= hour; });
+    if (!passed.length) return;
+    slot = day + ' ' + Math.max.apply(null, passed);
+  } else {
+    var today = c.freq === 'weekly' ? (c.weekdays || []).map(Number).indexOf(Number(at('u')) % 7) >= 0 : (c.days || []).map(Number).indexOf(Number(at('d'))) >= 0;
+    if (!today || hour < Number(c.hour || 0)) return;
+    slot = day;
+  }
+  var props = PropertiesService.getScriptProperties(), last = props.getProperty('lastBackup');
+  if (last === slot) return;
+  props.setProperty('lastBackup', slot); /* قبل النسخ، عشان التحديث اللي بعده ما يبدأش نسخة تانية */
+  try { makeBackup(true); } catch (e) { props.setProperty('lastBackup', last || ''); throw e; }
 }
 
 function hasLive(it) { while (it.hasNext()) if (!it.next().isTrashed()) return true; return false; }
