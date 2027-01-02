@@ -250,6 +250,7 @@ export async function save(col, obj) {
     return;
   }
   await fb.f.setDoc(fb.f.doc(store, col, id), JSON.parse(JSON.stringify(data)));
+  sheetSync(col);
 }
 export async function remove(col, id) {
   if (DEMO) {
@@ -261,6 +262,14 @@ export async function remove(col, id) {
     return;
   }
   await fb.f.deleteDoc(fb.f.doc(store, col, id));
+  sheetSync(col);
+}
+/* أي إضافة أو تعديل أو حذف: حدّث الشيت وفولدرات الدرايف على طول (مرة واحدة لو ورا بعض) */
+let syncTimer = 0;
+function sheetSync(col) {
+  if (!['ops', 'extracts', 'payments', 'rates'].includes(col) || !C.uploadUrl) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => driveAction('sync'), 2000);
 }
 export async function saveRates(rates) {
   if (DEMO) {
@@ -272,6 +281,7 @@ export async function saveRates(rates) {
     return;
   }
   await fb.f.setDoc(fb.f.doc(store, 'settings', 'rates'), { rates });
+  sheetSync('rates');
 }
 export const addLog = (action, target) => me
   ? save('log', { id: uid('log'), by: me.uid, byName: me.name, action, target, at: new Date().toISOString() })
@@ -305,7 +315,7 @@ async function script(body) {
 /* هل Apps Script المنشور هو النسخة الجديدة؟ */
 export async function scriptIsNew() {
   if (DEMO || !C.uploadUrl) return true;
-  try { return (await script({ action: 'ping' })).v >= 8; } catch { return false; }
+  try { return (await script({ action: 'ping' })).v >= 9; } catch { return false; }
 }
 const fileId = url => String(url || '').match(/[-\w]{25,}/)?.[0];
 /* مسح من الدرايف (بيروح سلة المهملات) */
@@ -497,7 +507,7 @@ export function printInvoice(inv, front) {
   globalThis.statement(db, 'all').items.forEach(i => { dates[i.id] = i.date; });
   const no = String(inv.no).trim(), acc = invoiceAccount(inv.items);
   printSheet(`${no.startsWith('فاتورة') ? no : 'فاتورة رقم ' + no}\u2003\u2003\u2003بتاريخ ${dmy(inv.date)}`,
-    table(['م', 'العملية', 'البند', 'تاريخ الانتهاء', 'المبلغ', 'الحساب'], inv.items.map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.opName)}</td><td>${esc(i.label)}${acc.rows[n].whyFront ? `<div class="part-note">${esc(acc.rows[n].whyFront)}</div>` : ''}</td><td class="num">${d_(i.date || dates[i.id])}</td><td class="num">${fmtMoney(i.amount)}</td><td>${acc.rows[n].text}</td></tr>`)) +
+    table(['م', 'العملية', 'البند', 'تاريخ الانتهاء', 'المبلغ', 'الحساب'], inv.items.map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.opName)}</td><td>${esc(String(i.label).replace(/ \(باكدج\)/g, ''))}${acc.rows[n].whyFront ? `<div class="part-note">${esc(acc.rows[n].whyFront)}</div>` : ''}</td><td class="num">${d_(i.date || dates[i.id])}</td><td class="num">${fmtMoney(i.amount)}</td><td>${acc.rows[n].text}</td></tr>`)) +
     `<div style="margin-top:12px;font-size:15px;font-weight:700">الإجمالي: ${fmtMoney(inv.total)} ج.م — اتحاسب منه: ${fmtMoney(acc.got)} — الباقي: ${fmtMoney(acc.rest)}</div>${inv.notes ? `<p style="margin-top:8px">${esc(inv.notes)}</p>` : ''}`);
 }
 export function head(title) {

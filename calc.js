@@ -119,21 +119,28 @@ function packsOf(db) {
   });
   return out;
 }
+/* أنهي أتعاب داخلة في الباكدج لكل مستخلص. اللي مش داخل: مش عليك ومش بيتحسب */
+function packParts(x, e) {
+  var set = x.pack && x.pack.parts && x.pack.parts[e.id];
+  if (set) return { ins: !!set.ins, lab: !!set.lab };
+  var p = feeParts(e, x.op);
+  return p.mode === 'combined' ? { ins: p.both.on, lab: p.both.on } : { ins: p.ins.on, lab: p.lab.on };
+}
 function packInfo(x) {
-  var kinds = {}, done = true, normal = 0;
-  x.members.forEach(function (e) {
-    var p = feeParts(e, x.op), ins = stepDone(e.insSteps, 5), lab = stepDone(e.laborSteps, 2);
-    var insOn = p.mode === 'combined' ? p.both.on : p.ins.on, labOn = p.mode === 'combined' ? p.both.on : p.lab.on;
-    if (insOn) kinds['تأمينات'] = 1;
-    if (labOn) kinds['عمالة'] = 1;
-    if (!insOn && !labOn) done = done && ins && lab;
-    else done = done && (!insOn || ins) && (!labOn || lab);
-    var plain = {}; for (var k in e) plain[k] = e[k]; plain.feeChange = '';
+  var done = true, normal = 0;
+  var names = x.members.map(function (e) {
+    var p = packParts(x, e), ins = stepDone(e.insSteps, 5), lab = stepDone(e.laborSteps, 2);
+    if (!p.ins && !p.lab) done = done && ins && lab;
+    else done = done && (!p.ins || ins) && (!p.lab || lab);
+    var plain = {}; for (var k in e) plain[k] = e[k];
+    plain.feeChange = ''; plain.noFee = false; plain.myIns = p.ins; plain.myLab = p.lab; plain.myBoth = p.ins || p.lab;
     normal += extractFee(plain, x.op).full;
+    var kind = p.ins && p.lab ? 'تأمينات وعمالة' : p.ins ? 'تأمينات' : p.lab ? 'عمالة' : '';
+    return extLabel(e) + (kind ? ' ' + kind : '');
   });
   var price = r2Calc(x.pack.price), why = [diffText(r2Calc(normal), price), x.pack.reason ? 'السبب: ' + x.pack.reason : ''].filter(Boolean).join(' — ');
-  return { price: price, done: done, kind: Object.keys(kinds).join(' + '), why: why, whyFront: x.pack.front ? why : '',
-    label: x.members.map(extLabel).join(' + ') + ' (باكدج)', date: x.members.map(doneDate).sort().pop() };
+  return { price: price, done: done, why: why, whyFront: x.pack.front ? why : '',
+    label: names.join(' + '), date: x.members.map(doneDate).sort().pop() };
 }
 /* تاريخ خلوص المستخلص (لكشف الحساب بمدة) */
 function doneDate(e) {
@@ -236,10 +243,17 @@ function statement(db, opId, defer) {
   var ops = allOps.filter(function (o) { return o && (opId === 'all' || o.id === opId); });
   var pk = packsOf(db), key = function (id) { return pk.alias[id] || id; };
 
+  /* باقي الفاتورة المترحل. لو اتعمل بيه فاتورة بعدها يرجع للي خلص لوحده */
   var deferred = {};
-  if (defer) ((db && db.invoices) || []).forEach(function (inv) {
-    if (inv.visible && inv.type !== 'statement') (inv.deferred || []).forEach(function (d) { deferred[key(d.id)] = r2Calc((deferred[key(d.id)] || 0) + num(d.amount)); });
-  });
+  if (defer) ((db && db.invoices) || []).filter(function (i) { return i.type !== 'statement'; })
+    .sort(function (a, b) { return String(a.id).localeCompare(String(b.id)); })
+    .forEach(function (inv) {
+      (inv.items || []).forEach(function (x) { var k = key(x.id); if (deferred[k]) deferred[k] = r2Calc(Math.max(0, deferred[k] - num(x.amount))); });
+      if (!inv.visible) return;
+      var now = {};
+      (inv.deferred || []).forEach(function (d) { now[key(d.id)] = r2Calc((now[key(d.id)] || 0) + num(d.amount)); });
+      Object.keys(now).forEach(function (k) { deferred[k] = now[k]; });
+    });
 
   var paidBy = {}, bulkBy = {};
   allPayments.forEach(function (p) {
@@ -285,7 +299,7 @@ function statement(db, opId, defer) {
         if (shownPack[k]) return;
         shownPack[k] = true;
         var i = packInfo(pk.packs[k]);
-        push(k, op, i.label, i.done ? i.price : 0, i.done ? i.kind : '', i.done ? 0 : i.price, i.done ? '' : i.kind, i.date, null, { why: i.why, whyFront: i.whyFront, zero: i.price <= 0, done: i.done });
+        push(k, op, i.label, i.done ? i.price : 0, '', i.done ? 0 : i.price, '', i.date, null, { why: i.why, whyFront: i.whyFront, zero: i.price <= 0, done: i.done });
         return;
       }
       var fee = extractFee(e, op);
@@ -323,7 +337,7 @@ function statement(db, opId, defer) {
 }
 /* كشف حساب عن مدة: رصيد قبلها + الشغل اللي خلص فيها + الدفعات */
 function periodStatement(db, opId, from, to) {
-  var s = statement(db, opId);
+  var s = statement(db, opId, true); /* المترحل ما يظهرش في كشف الحساب لحد ما يتعمل بيه فاتورة */
   var inside = function (d) { return (!from || d >= from) && (!to || d <= to); };
   var before = function (d) { return !!from && d < from; };
   var total = function (a) { return r2Calc(a.reduce(function (t, i) { return t + num(i.amount); }, 0)); };

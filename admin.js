@@ -46,7 +46,7 @@ const F = (name, label, value = '', type = 'text', extra = '') => `<label class=
 const S = (name, label, options, value) => `<label class="fld">${label}<select name="${name}" class="!pl-8">${options.map(([v, t]) => `<option value="${esc(v)}" ${v === value ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>`;
 const K = (name, label, on) => `<label class="flex items-center gap-2"><input type="checkbox" name="${name}" ${on ? 'checked' : ''}> ${label}</label>`;
 function form(title, body, onSave, onOpen) {
-  dlg.innerHTML = `<form class="p-5 flex flex-col gap-3 max-w-4xl"><h2 class="font-head text-lg font-semibold">${title}</h2>${body}<div class="err text-error"></div><div class="flex gap-2"><button class="btn">حفظ</button><button type="button" class="btn btn-o" data-close>إلغاء</button></div></form>`;
+  dlg.innerHTML = `<form class="p-5 flex flex-col gap-3 max-w-4xl"><h2 class="font-head text-lg font-semibold">${title}</h2>${body}<div class="dlg-actions"><div class="err text-error"></div><div class="flex gap-2"><button class="btn">حفظ</button><button type="button" class="btn btn-o" data-close>إلغاء</button></div></div></form>`;
   const f = $('form', dlg);
   $('[data-close]', f).onclick = () => dlg.close();
   f.addEventListener('click', ev => {
@@ -130,7 +130,8 @@ function bindStepOrder(f, rules, blocked = []) {
     ['Extra', 'Target'].forEach(n => { const el = f.elements[k + n]; if (el) el.closest('label').hidden = !over; });
   });
   const note = () => { const w = $('[data-blocked]', f); if (w) w.hidden = !box('i2')?.checked; };
-  const all = () => { run(); money(); note(); };
+  const certs = () => $$('[data-cert]', f).forEach(w => { w.hidden = !(box(w.dataset.cert)?.checked || $('[data-list]', w)?.children.length); });
+  const all = () => { run(); money(); note(); certs(); };
   f.addEventListener('change', all); f.addEventListener('input', money); all();
 }
 const fileBase_ = (k, e) => g().fileBase(k, e);
@@ -166,6 +167,8 @@ function stepRow(p, label, s = {}) {
 const readStep = (d, p) => ({ done: d.has(p + '_done'), date: d.get(p + '_date') || (d.has(p + '_done') ? today() : ''), note: String(d.get(p + '_note') || '').trim() });
 const fileInputs = keys => keys.map(k => `<label class="fld">رفع ${ATTACH[k]} (PDF أو صورة)<input type="file" data-up-input="${k}" accept="application/pdf,image/*" multiple></label><div data-list="${k}" class="flex flex-col gap-1.5"></div>`).join('');
 
+/* رفع الشهادة يظهر تحت مرحلة «خلص» لما تعلّم عليها */
+const certBox = (kind, after) => `<div data-cert="${after}" class="flex flex-col gap-1.5 border-r-4 border-primary pr-3">${fileInputs([kind])}</div>`;
 /* الملف بيترفع أول ما تختاره. وعند الحفظ بيتنقل لفولدره ويتسمى بالاسم النهائي. لو قفلت من غير حفظ بيتمسح */
 let speed = 80 * 1024; /* بايت في الثانية، تقدير بيتظبط بعد كل رفع */
 const tooBig = file => file.size > 10 * 1024 * 1024;
@@ -246,7 +249,7 @@ const WAIT = 'استنى لحد ما الرفع يخلص.';
 /* مرفقات المستخلص: فولدر العقد ← مستخلصات / تأمينات / عمالة */
 function extUploads(f, op, initial, numType) {
   const box = document.createElement('div'); box.className = 'flex flex-col gap-1.5';
-  f.insertBefore(box, $('.err', f));
+  f.insertBefore(box, $('.dlg-actions', f));
   return uploadManager(f, { initial, box, label: a => ATTACH[a.kind] || a.kind,
     placeholder: a => `الاسم (سيبه فاضي يتسمى «${fileBase_(a.kind, numType())}»)`,
     dest: a => ({ folder: [op.name, g().subFolder(a.kind)], base: a.title?.trim() || fileBase_(a.kind, numType()), key: op.id }) });
@@ -455,10 +458,10 @@ function editExtractForm(e) {
     pendingNotice(op) + codeBar +
     grid(F('value', 'القيمة', shownValue, 'number', 'step="0.01" min="0.01" required') + S('mode', 'نوع القيمة', [['incl', 'شاملة الضريبة'], ['excl', 'غير شاملة الضريبة']], 'incl') + F('knownDate', 'تاريخ العلم', e.knownDate, 'date') + F('startDate', 'بداية الأعمال', e.startDate, 'date') + F('endDate', 'نهاية الأعمال', e.endDate, 'date')) +
     F('notes', 'ملاحظات', e.notes) + (!me.owner ? '' : packOfExt(e) ? '<div class="bg-info text-on-info rounded p-2">المستخلص ده ضمن باكدج. سعره بيتعدل من «باكدج سعر» في العملية.</div>' : feeFields(e, op)) +
-    '<b>مسار التأمينات</b><div class="text-xs text-secondary">كل مرحلة بتظهر لما تعلّم على اللي قبلها.</div>' + iSteps.map((t, i) => stepRow('i' + i, `${i + 1}. ${t}`, e.insSteps?.[i]) + (i === 2 && !fileOpened ? '<div data-blocked class="bg-warning text-on-warning rounded p-2" hidden>⚠️ ملف التأمينات لسه ما اتفتحش. تكمل بعد ما تعلّم «الملف اتفتح» في العقد.</div>' : '')).join('') + money_('ins', 'حساب التأمينات', x.ins) +
-    '<b>مسار العمالة</b>' + stepRow('lh', 'الورق معايا (العمالة)', e.laborHave) + lSteps.map((t, i) => stepRow('l' + i, `${i + 1}. ${t}`, e.laborSteps?.[i])).join('') + money_('labor', 'حساب العمالة', x.labor) +
+    '<b>مسار التأمينات</b><div class="text-xs text-secondary">كل مرحلة بتظهر لما تعلّم على اللي قبلها.</div>' + iSteps.map((t, i) => stepRow('i' + i, `${i + 1}. ${t}`, e.insSteps?.[i]) + (i === 2 && !fileOpened ? '<div data-blocked class="bg-warning text-on-warning rounded p-2" hidden>⚠️ ملف التأمينات لسه ما اتفتحش. تكمل بعد ما تعلّم «الملف اتفتح» في العقد.</div>' : '') + (i === 5 ? certBox('insurance', 'i5') : '')).join('') + money_('ins', 'حساب التأمينات', x.ins) +
+    '<b>مسار العمالة</b>' + stepRow('lh', 'الورق معايا (العمالة)', e.laborHave) + lSteps.map((t, i) => stepRow('l' + i, `${i + 1}. ${t}`, e.laborSteps?.[i]) + (i === 2 ? certBox('labor', 'l2') : '')).join('') + money_('labor', 'حساب العمالة', x.labor) +
     stepRow('cert', 'اتقدمت الشهادات في الجهاز', e.cert) + '<b>المرفقات</b>' +
-    fileInputs(['extract', 'insurance', 'labor']) + filesBlock('مستندات العقد', docsOf(op)),
+    fileInputs(['extract']) + filesBlock('مستندات العقد', docsOf(op)),
     async d => {
       const insSteps = iSteps.map((_, i) => readStep(d, 'i' + i)), laborSteps = lSteps.map((_, i) => readStep(d, 'l' + i));
       const skipped = a => a.some((s, i) => s.done && i && !a[i - 1].done);
@@ -711,7 +714,8 @@ function logAccessForm() {
 
 /* ---------- باكدج: كذا مستخلص بسعر واحد ---------- */
 const packOfExt = e => (opById(e.opId)?.packs || []).find(k => k.members.includes(e.id));
-const packNames = k => db.extracts.filter(e => k.members.includes(e.id)).sort(g().extOrder).map(safeExtLabel).join(' + ');
+const membersOf = k => db.extracts.filter(e => k.members.includes(e.id)).sort(g().extOrder);
+const packNames = (k, op) => g().packInfo({ op, pack: k, members: membersOf(k) }).label;
 const invoiced = ids => db.invoices.filter(i => i.type !== 'statement' && [...i.items, ...(i.deferred || [])].some(x => ids.includes(x.id)));
 const paidOn = ids => r2(db.payments.flatMap(p => p.allocations || []).filter(a => ids.includes(a.itemId)).reduce((t, a) => t + safeNum(a.amount), 0));
 function packForm(op, pack) {
@@ -721,7 +725,11 @@ function packForm(op, pack) {
   if (pack && invoiced([pack.id]).length) return info(`الباكدج دي في فاتورة ${invoiced([pack.id]).map(i => i.no).join('، ')}. امسح الفاتورة الأول.`);
   form((pack ? 'تعديل باكدج' : 'باكدج سعر') + ' — ' + esc(op.name),
     '<div class="text-xs text-secondary">علّم على المستخلصات اللي هيبقوا مع بعض بسعر واحد. هيظهروا سطر واحد في الفاتورة وكشف الحساب.</div>' +
-    list.map(e => K('m_' + e.id, esc(safeExtLabel(e)), pack?.members.includes(e.id))).join('') +
+    (op.pricingMode === 'combined' ? '<div class="text-xs text-secondary">العقد «تأمينات وعمالة سوا»، فالاتنين داخلين.</div>' : '<div class="text-xs text-secondary">ولكل مستخلص اختار: تأمينات، عمالة، أو الاتنين. اللي مش متعلّم عليه مش هيتحسب عليك.</div>') +
+    list.map(e => {
+      const on = !!pack?.members.includes(e.id), p = g().packParts({ op, pack: on ? pack : null }, e);
+      return `<div class="bg-low rounded p-2">${K('m_' + e.id, esc(safeExtLabel(e)), on)}${op.pricingMode === 'combined' ? '' : `<div data-parts="${esc(e.id)}" class="flex gap-5 pr-6 mt-1" ${on ? '' : 'hidden'}>${K('pi_' + e.id, 'تأمينات', p.ins)}${K('pl_' + e.id, 'عمالة', p.lab)}</div>`}</div>`;
+    }).join('') +
     grid(F('price', 'سعر الباكدج كلها', pack ? pack.price : (g().opFee(op) || 1500), 'number', 'required min="0" step="0.01"') + F('reason', 'السبب', pack?.reason || '')) +
     K('front', 'أظهر السبب والسعر القديم والجديد في الفرونت', !!pack?.front),
     async d => {
@@ -732,18 +740,28 @@ function packForm(op, pack) {
       const paid = paidOn(pack ? [...members, pack.id] : members);
       if (paid > price + 0.009) return `اندفع عليهم ${safeMoney(paid)} وده أكتر من سعر الباكدج. عدّل توزيع الدفعة الأول.`;
       const rec = { id: pack?.id || uid('pack'), members, price, reason: String(d.get('reason') || '').trim(), front: d.has('front') };
+      if (op.pricingMode !== 'combined') {
+        rec.parts = Object.fromEntries(members.map(id => [id, { ins: d.has('pi_' + id), lab: d.has('pl_' + id) }]));
+        const none = list.find(e => members.includes(e.id) && !rec.parts[e.id].ins && !rec.parts[e.id].lab);
+        if (none) return `${safeExtLabel(none)}: اختار تأمينات أو عمالة، أو شيله من الباكدج.`;
+      }
       await save('ops', { ...op, packs: [...(op.packs || []).filter(k => k.id !== rec.id), rec] });
-      await addLog(pack ? 'تعديل باكدج' : 'باكدج سعر', `${op.name} — ${packNames(rec)} — ${safeMoney(price)}`);
-    }
+      await addLog(pack ? 'تعديل باكدج' : 'باكدج سعر', `${op.name} — ${packNames(rec, op)} — ${safeMoney(price)}`);
+    },
+    f => f.addEventListener('change', ev => {
+      if (!ev.target.name?.startsWith('m_')) return;
+      const box = $(`[data-parts="${CSS.escape(ev.target.name.slice(2))}"]`, f);
+      if (box) box.hidden = !ev.target.checked;
+    })
   );
 }
-const packsCard = op => (op.packs || []).length ? `<div class="card mb-2 flex flex-col gap-2"><b>الباكدجات</b>${op.packs.map(k => `<div class="flex items-center justify-between gap-2 flex-wrap bg-low rounded p-2"><span>${esc(packNames(k))} — <b class="num">${safeMoney(k.price)}</b> ج.م${k.reason ? ` <span class="text-xs text-muted">${esc(k.reason)}</span>` : ''}</span>${me.owner ? `<span class="flex gap-2">${btn('edit-pack', 'تعديل', op.id + '|' + k.id)}${btn('del-pack', 'فك الباكدج', op.id + '|' + k.id, 'btn-d')}</span>` : ''}</div>`).join('')}</div>` : '';
+const packsCard = op => (op.packs || []).length ? `<div class="card mb-2 flex flex-col gap-2"><b>الباكدجات</b>${op.packs.map(k => `<div class="flex items-center justify-between gap-2 flex-wrap bg-low rounded p-2"><span>${esc(packNames(k, op))} — <b class="num">${safeMoney(k.price)}</b> ج.م${k.reason ? ` <span class="text-xs text-muted">${esc(k.reason)}</span>` : ''}</span>${me.owner ? `<span class="flex gap-2">${btn('edit-pack', 'تعديل', op.id + '|' + k.id)}${btn('del-pack', 'فك الباكدج', op.id + '|' + k.id, 'btn-d')}</span>` : ''}</div>`).join('')}</div>` : '';
 
 /* ---------- الشاشات ---------- */
 const docsOf = op => (op?.docFiles || []).map(a => ({ ...a, title: a.title || 'عقد' }));
 const filesBlock = (title, list) => `<b>${title}</b>${fileLinks(list) || '<div class="text-muted text-sm">مفيش.</div>'}`;
 function showDialog(title, body) {
-  dlg.innerHTML = `<div class="p-5 flex flex-col gap-3"><h2 class="font-head text-lg font-semibold">${title}</h2>${body}<div><button type="button" class="btn btn-o" data-close>إغلاق</button></div></div>`;
+  dlg.innerHTML = `<div class="p-5 flex flex-col gap-3"><h2 class="font-head text-lg font-semibold">${title}</h2>${body}<div class="dlg-actions"><button type="button" class="btn btn-o" data-close>إغلاق</button></div></div>`;
   $('[data-close]', dlg).onclick = () => dlg.close();
   dlg.showModal();
 }
@@ -789,6 +807,8 @@ function accView() {
       { label: 'الفرونت', html: i => i.visible ? 'ظاهر' : 'مخفي' },
       { label: 'إجراء', cls: 'whitespace-nowrap', html: i => `${btn('print-inv', '🖨 طباعة', i.id)} ${can('manage') ? btn('edit-inv', 'تعديل', i.id) + ' ' + btn('toggle-inv', i.visible ? 'إخفاء' : 'إظهار', i.id) + ' ' + btn('del-inv', 'حذف', i.id, 'btn-d') : ''}` }], docs(type)));
   };
+  const moved = r2(s.due - g().statement(db, scope, true).due);
+  const movedNote = moved > 0.009 ? `<div class="bg-info text-on-info rounded p-2 mb-3">فيه <b>${safeMoney(moved)}</b> مترحلة لـ«لسه مخلصش»: مش بتظهر في الفرونت ولا كشف الحساب المطبوع لحد ما تعمل بيها فاتورة.</div>` : '';
   const free = scope === 'all' ? 0 : safeStatement(db, 'all').unallocated;
   const freeNote = free > 0.009 && s.balance > 0 ? `<div class="bg-info text-on-info rounded p-2 mb-3">فيه رصيد <b>${safeMoney(free)}</b> لسه ما اتوزعش. لو اتحسب على العملية دي الباقي يبقا <b>${safeMoney(Math.max(0, r2(s.balance - free)))}</b> — دوس «توزيع الرصيد» من الحساب المجمع.</div>` : '';
   const payments = section('payments', 'الدفعات', safeMoney(s.paid), dataTable('payments', [
@@ -798,7 +818,7 @@ function accView() {
   return head('كشف الحساب والفواتير') + `<div class="flex gap-2 flex-wrap mb-3"><select id="scope" class="ctl !pl-8"><option value="all">حساب مجمع للكل</option>${db.ops.map(o => `<option value="${esc(o.id)}" ${o.id === scope ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select>
     ${can('manage') ? btn('pay', 'تسجيل دفعة', '', 'btn-t') + (s.unallocated > 0.009 ? btn('settle', 'توزيع الرصيد') : '') + btn('invoice', 'إصدار فاتورة', '', '') + btn('statement', 'كشف حساب عن مدة') : ''}${btn('print-st', '🖨 طباعة')}</div>
   ${me.owner ? section('front-vis', '👁 إيه اللي يظهر في الفرونت', '', `<div class="flex flex-col gap-2">${SECTIONS.map(([k, t]) => `<label class="flex items-center gap-2"><input type="checkbox" data-front="${k}" ${showSec(vis, k) ? 'checked' : ''}> ${t}</label>`).join('')}</div>`) : ''}
-  ${extraNote}${freeNote}${accountHtml(s, undefined, { payments: false, follow: i => i.id.startsWith('file:') ? (can('manage') || can('edit') ? btn('edit-op', 'متابعة', i.opId) : '') : (can('edit') ? btn('edit-ext', 'متابعة', i.id) : ''), extra: payments + docSec('invoice', 'invoices', 'الفواتير') + docSec('statement', 'statements', 'كشوف الحساب') })}`;
+  ${extraNote}${movedNote}${freeNote}${accountHtml(s, undefined, { payments: false, follow: i => i.id.startsWith('file:') ? (can('manage') || can('edit') ? btn('edit-op', 'متابعة', i.opId) : '') : (can('edit') ? btn('edit-ext', 'متابعة', i.id) : ''), extra: payments + docSec('invoice', 'invoices', 'الفواتير') + docSec('statement', 'statements', 'كشوف الحساب') })}`;
 }
 
 function insView() {
@@ -935,19 +955,21 @@ function reviewEdit(r) {
 const BACKUP = [['ops', 'العمليات'], ['extracts', 'المستخلصات'], ['payments', 'الدفعات'], ['invoices', 'الفواتير وكشوف الحساب'], ['requests', 'الطلبات'], ['users', 'المستخدمين وصلاحياتهم'], ['log', 'سجل النشاط'], ['settings', 'النسب والإعدادات']];
 const HOURS = Array.from({ length: 24 }, (_, h) => [h, `${h % 12 || 12} ${h < 12 ? 'ص' : 'م'}`]);
 const WEEKDAYS = [[6, 'السبت'], [0, 'الأحد'], [1, 'الإثنين'], [2, 'الثلاثاء'], [3, 'الأربعاء'], [4, 'الخميس'], [5, 'الجمعة']];
-const checks = (name, list, on) => `<div class="flex flex-wrap gap-x-4 gap-y-2">${list.map(([v, t]) => `<label class="flex items-center gap-1"><input type="checkbox" name="${name}" value="${v}" ${(on || []).includes(v) ? 'checked' : ''}> ${t}</label>`).join('')}</div>`;
+const checks = (name, list, on) => `<div class="pick-grid">${list.map(([v, t]) => `<label class="pick"><input type="checkbox" name="${name}" value="${v}" ${(on || []).includes(v) ? 'checked' : ''}><span>${t}</span></label>`).join('')}</div>`;
+const FREQ = [['off', 'مقفول'], ['daily', 'يومي'], ['weekly', 'أسبوعي'], ['monthly', 'شهري']];
+const note = t => `<div class="text-xs text-secondary">${t}</div>`;
 const backupView = () => {
-  const c = db.autoBackup || {}, freq = c.freq || 'off';
-  return head('النسخ الاحتياطي') + `<div class="card flex flex-col gap-3 mb-3"><b>نسخة على جهازك</b><div class="text-xs text-secondary">اسم الملف فيه التاريخ ورقم النسخة في اليوم. «مع الملفات» بتنزل zip فيه البيانات وكل المرفقات، وممكن تاخد وقت.</div><div class="flex gap-2 flex-wrap">${btn('export-files', 'تصدير مع الملفات', '', '')}${btn('export', 'البيانات بس')}</div></div>
-  <form id="auto-backup" class="card flex flex-col gap-3 mb-3"><b>نسخ تلقائي على الدرايف</b><div class="text-xs text-secondary">بتتحفظ في فولدر «نسخ الميزانية» على الدرايف بتاعك. كل ملف بيتنسخ مرة واحدة في «ملفات»، واللي يتمسح من الموقع نسخته بتفضل.</div>
-    ${S('freq', 'كل قد إيه', [['off', 'مقفول'], ['daily', 'يومي'], ['weekly', 'أسبوعي'], ['monthly', 'شهري']], freq)}
-    <div data-freq="daily"><div class="text-xs font-semibold mb-1">الساعات (كل ساعة تعلّم عليها = نسخة في اليوم)</div>${checks('hours', HOURS, c.hours || [22])}</div>
-    <div data-freq="weekly"><div class="text-xs font-semibold mb-1">الأيام</div>${checks('weekdays', WEEKDAYS, c.weekdays || [4])}</div>
+  const c = db.autoBackup || {}, freq = c.freq || 'off', hours = c.hours || [22];
+  const local = `<div class="flex flex-col gap-3">${note('اسم الملف فيه التاريخ ورقم النسخة في اليوم. «مع الملفات» بتنزل zip فيه البيانات وكل المرفقات، وممكن تاخد وقت.')}<div class="stack">${btn('export-files', '⬇️ تصدير مع الملفات', '', '')}${btn('export', 'البيانات بس')}</div></div>`;
+  const auto = `<form id="auto-backup" class="flex flex-col gap-3">${note('بتتحفظ في فولدر «نسخ الميزانية» على الدرايف. كل ملف بيتنسخ مرة واحدة، ولو مفيش تعديل النسخة مش بتتكرر.')}
+    ${S('freq', 'كل قد إيه', FREQ, freq)}
+    <div data-freq="daily" class="flex flex-col gap-2"><div class="text-xs font-semibold">الساعات (كل ساعة تختارها = نسخة في اليوم)</div><div class="text-xs text-muted">الصبح</div>${checks('hours', HOURS.slice(0, 12), hours)}<div class="text-xs text-muted">بعد الضهر وبالليل</div>${checks('hours', HOURS.slice(12), hours)}</div>
+    <div data-freq="weekly" class="flex flex-col gap-2"><div class="text-xs font-semibold">الأيام</div>${checks('weekdays', WEEKDAYS, c.weekdays || [4])}</div>
     <div data-freq="monthly">${F('days', 'أيام الشهر من 1 لـ 28 (مثلاً: 1, 15)', (c.days || [1]).join(', '))}</div>
     <div data-freq="weekly monthly">${S('hour', 'الساعة', HOURS, c.hour ?? 22)}</div>
-    <div class="flex gap-2 flex-wrap"><button class="btn">حفظ المواعيد</button>${btn('backup-now', 'اعمل نسخة على الدرايف دلوقتي')}</div></form>
-  <div class="card flex flex-col gap-2"><b>استرجاع نسخة</b><div class="text-xs text-secondary">اختار ملف النسخة (json أو zip). البيانات بترجع، وملفات النسخة دي بس بترجع لفولدراتها: من سلة المهملات، أو من نسخ الدرايف، أو من الـ zip.</div><input type="file" id="import-file" accept=".json,.zip,application/json,application/zip"></div>
-  ${backupList()}`;
+    <div class="stack"><button class="btn">حفظ المواعيد</button>${btn('backup-now', 'اعمل نسخة دلوقتي')}</div></form>`;
+  const restore = `<div class="flex flex-col gap-3">${note('اختار ملف النسخة (json أو zip). البيانات بترجع، وملفات النسخة دي بترجع لفولدراتها.')}<div class="stack"><label class="btn btn-o">📂 اختار ملف النسخة<input type="file" id="import-file" class="file-hidden" accept=".json,.zip,application/json,application/zip"></label></div></div>`;
+  return head('النسخ الاحتياطي') + `<div class="max-w-3xl">${section('bk-local', '💻 نسخة على جهازك', '', local)}${section('bk-auto', '🔁 نسخ تلقائي على الدرايف', FREQ.find(x => x[0] === freq)?.[1] || '', auto)}${section('bk-restore', '♻️ استرجاع من ملف', '', restore)}${backupList()}</div>`;
 };
 /* النسخ المحفوظة على الدرايف */
 let backups = null, loadingBackups = false;
@@ -963,7 +985,7 @@ function backupList() {
   if (backups === null) loadBackups();
   const rows = Array.isArray(backups) ? backups.map(x => `<button type="button" class="bg-low rounded p-2 text-right" data-act="open-backup" data-id="${esc(x.id)}"><b class="num">${esc(new Date(x.at).toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' }))}</b><div class="text-xs text-muted">${esc(x.note || x.name)}</div></button>`).join('') || '<div class="text-muted">لسه مفيش نسخ.</div>'
     : backups?.error ? '<div class="text-error">ما قدرتش أجيب النسخ. اتأكد إن Apps Script متحدث.</div>' : '<div class="text-muted">بيحمّل…</div>';
-  return section('backups', 'النسخ المحفوظة على الدرايف', Array.isArray(backups) ? backups.length : '', `<div class="flex flex-col gap-2">${rows}<div>${btn('reload-backups', 'تحديث القايمة')}</div></div>`);
+  return section('backups', '🗂️ النسخ المحفوظة على الدرايف', Array.isArray(backups) ? backups.length : '', `<div class="flex flex-col gap-2">${rows}<div>${btn('reload-backups', 'تحديث القايمة')}</div></div>`);
 }
 const reloadBackups = () => { backups = null; if (tab === 'backup') render(); };
 function sheet(title, body) {
@@ -981,19 +1003,19 @@ function onSheet(actions) {
 function openBackup(id) {
   const item = backups.find(x => x.id === id);
   const read = async () => {
-    progress('بيفتح النسخة…');
+    progress('بيفتح النسخة…', 10, 95);
     const out = await driveAction('readBackup', { id });
     dlg.close();
     if (!out?.ok) return void toast('ما قدرتش أفتح النسخة.');
     return JSON.parse(out.content);
   };
-  sheet(esc(item.name), `<div class="text-muted">${esc(item.note || '')}</div><div class="flex gap-2 flex-wrap">${plain('restore', 'رجّع', 'btn-t')}${plain('edit', 'تعديل')}${plain('del', 'حذف', 'btn-d')}${plain('close', 'إغلاق')}</div>`);
+  sheet(esc(item.name), `<div class="text-muted">${esc(item.note || '')}</div><div class="dlg-actions flex gap-2 flex-wrap">${plain('restore', 'رجّع', 'btn-t')}${plain('edit', 'تعديل')}${plain('del', 'حذف', 'btn-d')}${plain('close', 'إغلاق')}</div>`);
   onSheet({
     restore: async () => { dlg.close(); const b = await read(); if (b) restoreDialog(b, null); },
     edit: async () => { dlg.close(); const b = await read(); if (b) restoreDialog(b, null, id); },
     del: async () => {
       if (!await confirmBox('تمسح النسخة دي من الدرايف؟ الملفات اللي مش موجودة في أي نسخة تانية ولا على الموقع هتتمسح من نسخ الملفات.', 'مسح')) return;
-      progress('بيمسح…');
+      progress('بيمسح…', 10, 95);
       const out = await driveAction('deleteBackup', { id });
       dlg.close(); toast(out?.ok ? 'اتمسحت.' : 'ما اتمسحتش.'); await addLog('حذف نسخة', item.name); reloadBackups();
     }
@@ -1044,10 +1066,14 @@ function mergePicked(data, original, keys) {
   };
   return { ...data, ops: data.ops.map(o => one('ops', 'docFiles', o)).filter(Boolean), extracts: data.extracts.map(e => one('extracts', 'attachments', e)).filter(Boolean) };
 }
-async function applyData(data, zip) {
+async function applyData(data, zip, from = 0) {
   const cols = BACKUP.map(([k]) => k).filter(k => k !== 'settings' && Array.isArray(data[k]));
-  let count = 0;
-  for (const k of cols) for (const x of data[k]) if (x?.id) { await save(k, x); count++; }
+  const all = cols.flatMap(k => data[k].filter(x => x?.id).map(x => [k, x])), count = all.length;
+  const upto = DEMO ? 100 : 60;
+  for (const [n, [k, x]] of all.entries()) {
+    progress(`بيرجّع البيانات ${n + 1} من ${count}…`, from + n / count * (upto - from));
+    await save(k, x);
+  }
   if (data.rates) await saveRates(data.rates);
   if (data.front) await save('settings', { ...data.front, id: 'front' });
   if (data.logConfig) { await save('logConfig', { ...data.logConfig, id: 'logConfig' }); db.logConfig = data.logConfig; }
@@ -1059,9 +1085,9 @@ async function applyData(data, zip) {
 /* الموقع يبقى زي النسخة بالظبط: ناخد نسخة من الحالي الأول، وبعدين نمسح الزيادة */
 async function restoreExact(data, zip) {
   if (!await confirmBox('هيتمسح أي عملية أو مستخلص أو دفعة أو فاتورة أو طلب مش في النسخة. متأكد؟', 'امسح ورجّع')) return;
-  progress('بياخد نسخة من الحالي الأول…');
+  progress('بياخد نسخة من الحالي الأول…', 0, 20);
   if (!DEMO && !(await driveAction('backupNow'))?.ok) { dlg.close(); return info('ما قدرتش آخد نسخة من الحالي، فما مسحتش حاجة.'); }
-  progress('بيمسح اللي مش في النسخة…');
+  progress('بيمسح اللي مش في النسخة…', 20, 30);
   const gone = [], goneOps = [];
   for (const col of ['extracts', 'payments', 'invoices', 'requests', 'ops']) {
     if (!Array.isArray(data[col])) continue;
@@ -1070,7 +1096,8 @@ async function restoreExact(data, zip) {
   const keep = new Set([...(data.ops || []), ...(data.extracts || [])].flatMap(urlsOf));
   for (const url of new Set(gone)) if (url && !keep.has(url)) await trashFile(url);
   for (const o of goneOps) await folderAction('trashFolder', '', '', o.id);
-  await applyData(data, zip);
+  await applyData(data, zip, 30);
+  reloadBackups(); /* نسخة الأمان تظهر في القايمة */
 }
 function restoreDialog(b, zip, editId) {
   const data = b.data, when = dmy(String(b.at).slice(0, 10));
@@ -1084,10 +1111,10 @@ function restoreDialog(b, zip, editId) {
         radio('pick', '<b>أختار حاجات معينة</b>.')) +
     `<div id="tree" class="flex flex-col gap-1" ${editId ? '' : 'hidden'}>${tree(data, !!editId)}</div>` +
     (editId ? '<label class="fld">أو ارفع ملف json يحل محل النسخة دي<input type="file" id="replace-backup" accept=".json,application/json"></label>' : '') +
-    `<div class="flex gap-2 flex-wrap">${editId ? plain('restore', 'رجّع المعلّم عليه', 'btn-t') + plain('keep', 'احفظ النسخة بالمعلّم بس') : plain('restore', 'رجّع', 'btn-t')}${plain('close', 'إلغاء')}</div>`);
+    `<div class="dlg-actions flex gap-2 flex-wrap">${editId ? plain('restore', 'رجّع المعلّم عليه', 'btn-t') + plain('keep', 'احفظ النسخة بالمعلّم بس') : plain('restore', 'رجّع', 'btn-t')}${plain('close', 'إلغاء')}</div>`);
   const box = dlg.firstElementChild;
   const write = async content => {
-    progress('بيحفظ النسخة…');
+    progress('بيحفظ النسخة…', 10, 95);
     const out = await driveAction('writeBackup', { id: editId, content });
     dlg.close(); toast(out?.ok ? 'النسخة اتعدلت.' : 'ما اتعدلتش.'); reloadBackups();
   };
@@ -1105,7 +1132,6 @@ function restoreDialog(b, zip, editId) {
     const keys = pickedKeys();
     if (!keys.size) return toast('علّم على حاجة الأول.');
     const part = mergePicked(filterData(data, keys), data, keys);
-    progress('بيرجّع…');
     await applyData(part, zip);
   };
   onSheet({
@@ -1113,7 +1139,7 @@ function restoreDialog(b, zip, editId) {
       const mode = editId ? 'pick' : $('input[name=mode]:checked', box).value;
       if (mode === 'pick') return pickRestore();
       if (mode === 'exact') return restoreExact(data, zip);
-      progress('بيرجّع…'); await applyData(data, zip);
+      await applyData(data, zip);
     },
     keep: async () => {
       if (!await confirmBox('تشيل من النسخة كل اللي مش متعلّم عليه؟', 'احفظ')) return;
@@ -1148,10 +1174,17 @@ function fileRefs(data) {
 }
 const toBytes = base64 => Uint8Array.from(atob(base64), c => c.charCodeAt(0));
 const MIME = { pdf: 'application/pdf', png: 'image/png', webp: 'image/webp', jpg: 'image/jpeg', jpeg: 'image/jpeg' };
-function progress(text) {
-  if (!$('#busy', dlg)) dlg.innerHTML = '<div class="p-5 flex flex-col gap-2"><b id="busy"></b><div class="text-xs text-secondary">متقفلش الصفحة.</div></div>';
+/* شريط تحميل: pct النسبة دلوقتي، و upto لو الخطوة على السيرفر فالشريط يمشي لوحده لحدها */
+let creep = 0;
+function progress(text, pct = 0, upto = pct) {
+  if (!$('#busy', dlg)) dlg.innerHTML = '<div class="busy-box p-5 flex flex-col gap-3"><b id="busy"></b><progress id="busy-bar" max="100"></progress><div id="busy-pct" class="num text-2xl font-bold text-center"></div><div class="text-xs text-secondary text-center">متقفلش الصفحة.</div></div>';
   if (!dlg.open) dlg.showModal();
   $('#busy', dlg).textContent = text;
+  const bar = $('#busy-bar', dlg), label = $('#busy-pct', dlg);
+  let v = pct;
+  const set = () => { bar.value = v; label.textContent = Math.floor(v) + '%'; };
+  clearInterval(creep); set();
+  if (upto > pct) creep = setInterval(() => { if (!bar.isConnected) return clearInterval(creep); v += (upto - v) * 0.04; set(); }, 400);
 }
 async function exportBackup(withFiles) {
   const picked = BACKUP.map(([k]) => k);
@@ -1161,7 +1194,7 @@ async function exportBackup(withFiles) {
   if (withFiles) {
     const refs = [...fileRefs(data)];
     for (const [n, [id, ref]] of refs.entries()) {
-      progress(`بينزل الملف ${n + 1} من ${refs.length}…`);
+      progress(`بينزل الملف ${n + 1} من ${refs.length}…`, n / refs.length * 100, (n + 1) / refs.length * 100);
       const out = await driveAction('getFile', { id });
       if (!out?.ok) { failed++; continue; }
       const path = `files/${id}__${out.name.replace(/[\/\\]/g, '-')}`;
@@ -1184,7 +1217,7 @@ async function exportBackup(withFiles) {
 }
 /* يرجع ملفات النسخة: من المهملات أو نسخ الدرايف، واللي مش موجود يترفع من الـ zip */
 async function restoreFiles(data, zip) {
-  progress('البيانات رجعت. بيرجع الملفات…');
+  progress('البيانات رجعت. بيرجع الملفات…', 60, 92);
   const out = await driveAction('restoreFiles');
   if (!out?.ok) { dlg.close(); return info('البيانات رجعت، بس ملفات الدرايف ما رجعتش. اتأكد إن Apps Script متحدث، وجرب الاسترجاع تاني.'); }
   const links = new Map(Object.entries(out.map || {})), refs = fileRefs(data);
@@ -1193,7 +1226,8 @@ async function restoreFiles(data, zip) {
     if (!refs.has(id)) continue;
     const ref = refs.get(id), path = [...(zip?.keys() || [])].find(k => k.startsWith(`files/${id}__`));
     if (!path) { lost++; continue; }
-    progress(`بيرفع من النسخة ملف ${++uploaded}…`);
+    uploaded++;
+    progress(`بيرفع من النسخة ملف ${uploaded}…`, 92 + Math.min(7, uploaded / (out.missing.length || 1) * 7));
     const name = path.slice(`files/${id}__`.length), file = new File([zip.get(path)], name, { type: MIME[name.split('.').pop().toLowerCase()] || 'application/pdf' });
     try { links.set(id, (await upload(file, { folder: ref.folder, base: ref.base, key: ref.key, was: id })).url); }
     catch { uploaded--; lost++; }
@@ -1275,7 +1309,7 @@ const ACTIONS = {
     if (inv.length) return info(`الباكدج دي في فاتورة ${inv.map(i => i.no).join('، ')}. امسح الفاتورة الأول.`);
     if (!await ask(paidOn([k]) > 0 ? 'تفك الباكدج؟ الفلوس المدفوعة عليها هترجع رصيد مش متوزع.' : 'تفك الباكدج؟ كل مستخلص هيرجع بسعره.')) return;
     await save('ops', { ...op, packs: op.packs.filter(x => x.id !== k) });
-    await addLog('فك باكدج', `${op.name} — ${packNames(pack)}`);
+    await addLog('فك باكدج', `${op.name} — ${packNames(pack, op)}`);
   },
   'follow-ext': id => followDialog(db.extracts.find(x => x.id === id)), 'op-files': id => { const o = opById(id); showDialog(esc(o.name), filesBlock('مستندات العقد', docsOf(o))); },
   'new-ext': id => addExtractForm(opById(id)),
@@ -1292,7 +1326,7 @@ const ACTIONS = {
   archive: id => setArchived(id, true), unarchive: id => setArchived(id, false),
   'cancel-req': async id => { const r = db.requests.find(x => x.id === id); if (!await ask('تحذف الطلب ده من طلباتك؟')) return; await remove('requests', id); await addLog('حذف طلب', r.summary); await trashUnused(urlsOf(r.payload), id); },
   'del-pay': async id => { const p = db.payments.find(x => x.id === id); if (!await ask('تمسح الدفعة؟')) return; await remove('payments', id); await addLog('حذف دفعة', `${safeMoney(p.amount)} ج.م يوم ${dmy(p.date)}`); },
-  'print-st': () => printStatement(scope === 'all' ? 'حساب مجمع' : (opById(scope)?.name || 'كشف حساب'), safeStatement(db, scope)),
+  'print-st': () => printStatement(scope === 'all' ? 'حساب مجمع' : (opById(scope)?.name || 'كشف حساب'), g().statement(db, scope, true)),
   'print-inv': id => printInvoice(db.invoices.find(i => i.id === id)),
   'toggle-inv': async id => { const i = db.invoices.find(x => x.id === id); await save('invoices', { ...i, visible: !i.visible }); await addLog('ظهور فاتورة', i.no); },
   'del-inv': async id => { if (!await ask('تمسح الفاتورة؟')) return; await remove('invoices', id); await addLog('حذف فاتورة', ''); },
