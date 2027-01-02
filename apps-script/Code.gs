@@ -57,9 +57,31 @@ function writeTab(ss, name, rows) {
 }
 function R(cells, style) { return { cells: cells, style: style }; }
 
+/* كل 5 دقايق (احتياطي). ولما حاجة تتغير الموقع بيطلب 'sync' على طول */
 function syncSheet() {
   try { autoBackup(); } catch (e) { console.log('النسخ التلقائي: ' + e); }
-  var lock = LockService.getScriptLock(); if (!lock.tryLock(1000)) return;
+  try { ensureFolders(); } catch (e) { console.log('الفولدرات: ' + e); }
+  writeSheet();
+}
+/* فولدر لكل عملية أول ما تتضاف، وفولدر «مستخلصات» جواه أول ما يتضاف مستخلص */
+function ensureFolders() {
+  var ops = list('ops'), extracts = list('extracts');
+  if (!ops.length) return;
+  var lock = LockService.getScriptLock(); lock.waitLock(30000);
+  try {
+    var root = child(DriveApp.getRootFolder(), 'الميزانية'), byKey = {}, it = root.getFolders();
+    while (it.hasNext()) { var f = it.next(); if (!f.isTrashed() && f.getDescription()) byKey[f.getDescription()] = f; }
+    ops.forEach(function (op) {
+      var folder = byKey[op.id];
+      if (!folder) folder = folderFor([op.name], op.id);
+      else if (folder.getName() !== clean(op.name)) folder.setName(clean(op.name));
+      if (extracts.some(function (e) { return e.opId === op.id; })) child(folder, 'مستخلصات');
+    });
+  } finally { lock.releaseLock(); }
+}
+function writeSheet() {
+  /* قفل لوحده عشان كتابة الشيت ما تعطلش رفع الملفات */
+  var lock = LockService.getUserLock(); lock.waitLock(60000);
   var settings = api('settings/rates');
   var db = { ops: list('ops'), extracts: list('extracts'), payments: list('payments'), rates: settings ? fields(settings.fields).rates : DEFAULT_RATES };
   var ss = SpreadsheetApp.getActive();
@@ -108,6 +130,7 @@ function syncSheet() {
 
   writeTab(ss, 'المجمع', sum);
   if (sum.length > 3) ss.getSheetByName('المجمع').getRange(4, 2, sum.length - 3, 1).setNumberFormat('0'); writeTab(ss, 'شغلي', work); writeTab(ss, 'حسابي', mine); writeTab(ss, 'التأمينات والعمالة', ins);
+  SpreadsheetApp.flush();
   lock.releaseLock();
 }
 
@@ -118,7 +141,15 @@ function doPost(e) {
     var user = whoIs(body.idToken);
     if (!user) return json({ error: 'سجل دخول تاني' });
     if (body.action === 'setPassword') return setPassword(user, body);
-    if (body.action === 'ping') return json({ ok: true, v: 8 });
+    if (body.action === 'ping') return json({ ok: true, v: 9 });
+    if (body.action === 'sync') {
+      if (!isOwnerUser(user)) {
+        var me = api('users/' + user.localId), mine = me && fields(me.fields);
+        if (!mine || mine.disabled) return json({ error: 'مالكش صلاحية' });
+      }
+      ensureFolders(); writeSheet();
+      return json({ ok: true });
+    }
     if (['backupNow', 'restoreFiles', 'getFile', 'listBackups', 'readBackup', 'writeBackup', 'deleteBackup', 'ensureTrigger'].indexOf(body.action) >= 0) {
       if (!isOwnerUser(user)) return json({ error: 'للمالك بس' });
       if (body.action === 'getFile') return getFile(body.id);
@@ -313,7 +344,8 @@ function organizeFiles(useCopies) {
     (p.docFiles || []).forEach(function (d) { move(d, [ops[p.id] || p.name], d.title || 'عقد', p.id); });
     if (ops[p.opId]) (p.attachments || []).forEach(function (a) { move(a, [ops[p.opId], subFolder(a.kind)], a.title || fileBase(a.kind, p), p.opId); });
   });
-  removeEmpty(child(DriveApp.getRootFolder(), 'الميزانية'));
+  removeEmpty(child(DriveApp.getRootFolder(), 'الميزانية'), ops);
+  ensureFolders();
   return { restored: restored, copied: copied, missing: missing, map: map };
 }
 
@@ -470,9 +502,9 @@ function autoBackup() {
 
 function hasLive(it) { while (it.hasNext()) if (!it.next().isTrashed()) return true; return false; }
 /* فولدرات فاضية (زي فولدر الاسم القديم) تروح سلة المهملات */
-function removeEmpty(folder) {
+function removeEmpty(folder, live) {
   var subs = folder.getFolders();
-  while (subs.hasNext()) { var s = subs.next(); removeEmpty(s); if (!hasLive(s.getFiles()) && !hasLive(s.getFolders())) s.setTrashed(true); }
+  while (subs.hasNext()) { var s = subs.next(); removeEmpty(s, live); if (!(live && live[s.getDescription()]) && !hasLive(s.getFiles()) && !hasLive(s.getFolders())) s.setTrashed(true); }
 }
 
 /* شغلها بإيدك: أي ملف في فولدرات الموقع مبقاش موجود على الموقع يروح سلة المهملات */
